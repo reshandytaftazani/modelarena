@@ -230,5 +230,5 @@ def test_version_five_store_gets_authorization_table(tmp_path):
         db.execute("PRAGMA user_version=5")
     reopened = JobRepository(repo.path)
     with reopened._connection() as db:
-        assert db.execute("PRAGMA user_version").fetchone()[0] == 6
+        assert db.execute("PRAGMA user_version").fetchone()[0] == 7
         assert db.execute("SELECT count(*) FROM evaluation_authorizations").fetchone()[0] == 0

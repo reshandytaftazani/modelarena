@@ -2,6 +2,7 @@
 
 import argparse
 import logging
+import os
 from time import sleep
 from uuid import uuid4
 
@@ -16,6 +17,9 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Run the local ModelArena worker")
     parser.add_argument("--once", action="store_true", help="claim at most one job and exit")
     args = parser.parse_args(argv)
+    if os.name == "nt":
+        from apps.api.workers.admission_context import production_preflight
+        production_preflight()
     settings = load_settings()
     repository = JobRepository(settings.metadata_path)
     worker = WorkerSupervisor(repository, limits=settings.limits, workload="classical",

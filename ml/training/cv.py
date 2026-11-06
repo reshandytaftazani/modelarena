@@ -138,7 +138,8 @@ def compare_candidates(context: TrainingContext, candidates: tuple[CandidateResu
 
 def evaluate_candidate(context: TrainingContext, config: RunConfig, *,
                        cancelled: Callable[[], bool] = lambda: False,
-                       on_fold: Callable[[int, bool], None] = lambda _index, _finished: None) -> CandidateResult:
+                       on_fold: Callable[[int, bool], None] = lambda _index, _finished: None,
+                       on_prediction_evidence: Callable[[int, tuple[DiagnosticPoint, ...], dict], None] | None = None) -> CandidateResult:
     """Fit a fresh guarded preprocessor and estimator on each outer-fit set."""
     from ml.training.classical_suite import SuiteCancelled
     started = perf_counter()
@@ -232,6 +233,10 @@ def evaluate_candidate(context: TrainingContext, config: RunConfig, *,
                     float(truth - predicted) if score is None else None,
                 ) for index, (row_id, truth, predicted) in enumerate(
                     zip(validation.row_ids, validation.targets, prediction, strict=True)))
+                if on_prediction_evidence is not None:
+                    if config.family == "mlp":
+                        raise ValueError("Prediction evidence callback is supported for classical candidates only")
+                    on_prediction_evidence(frozen.fold_index, fold_points, model.get_params(deep=True))
                 score_seconds = perf_counter() - stage_started
                 best_epoch = mlp_fold_res.training_result.best_epoch if mlp_fold_res else None
                 epochs_trained = mlp_fold_res.training_result.epochs_trained if mlp_fold_res else None

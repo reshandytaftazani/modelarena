@@ -43,6 +43,61 @@ def context_for(tmp_path, task=TaskType.BINARY_CLASSIFICATION, positives=20):
     return TrainingContext(training, manifest)
 
 
+def test_prediction_observer_sees_every_validation_row_despite_display_cap(tmp_path):
+    context = context_for(tmp_path)
+    seen = []
+    result = evaluate_candidate(context, RunConfig(limits=ResourceLimits(max_diagnostic_points=3)),
+                                on_prediction_evidence=lambda index, points, params: seen.append((index, points, params)))
+    assert result.complete
+    assert len(result.diagnostics.points) == 3
+    assert [index for index, _, _ in seen] == list(range(5))
+    assert {p.row_id for _, points, _ in seen for p in points} == set(context.split.train_row_ids)
+    assert all(params["strategy"] == "prior" for _, _, params in seen)
+
+
+def test_benchmark_formats_real_candidate_and_undefined_metrics(tmp_path):
+    from scripts.benchmark import PredictionEvidence, _format_candidate_results
+    context = context_for(tmp_path)
+    evidence = PredictionEvidence()
+    candidate = evaluate_candidate(context, RunConfig(), on_prediction_evidence=evidence.capture)
+    result = _format_candidate_results(candidate, [], 1.0, evidence)
+    assert len(result["prediction_folds"]) == 5
+    assert sum(f["prediction_count"] for f in result["prediction_folds"]) == len(context.split.train_row_ids)
+    assert result["fold_results"][0]["metrics"]["precision"] is None
+    assert result["fold_results"][0]["metric_reasons"]["precision"] == "zero_denominator"
+
+
+def test_audit_rejects_tampered_one_fold_prediction_evidence(tmp_path):
+    from copy import deepcopy
+    from scripts.benchmark import PredictionEvidence, _format_candidate_results, _index_hash
+    from scripts.benchmark_policy import audit_work_equivalence
+    context = context_for(tmp_path)
+    families = {}
+    for name in ("dummy", "logistic", "random_forest", "hist_gradient_boosting"):
+        evidence = PredictionEvidence()
+        candidate = evaluate_candidate(context, RunConfig(family=name), on_prediction_evidence=evidence.capture)
+        families[name] = _format_candidate_results(candidate, [], 1.0, evidence)
+    trial = {
+        "status": "completed", "complete": True, "workload": "BC-classical",
+        "dataset_hashes": {"raw_sha256": "a" * 64, "canonical_sha256": "b" * 64, "row_count": 100, "byte_count": 1000},
+        "dataset_config_sha256": "c" * 64, "split_hashes": {"manifest_sha256": "d" * 64, "split_seed": 42, "model_seed": 42, "train_rows": 80, "holdout_rows": 20},
+        "fold_hashes": [{"fold_index": f.fold_index, "fit_row_ids_sha256": _index_hash(f.fit_row_ids),
+                          "validation_row_ids_sha256": _index_hash(f.validation_row_ids)} for f in context.split.folds],
+        "holdout_untouched": True, "predictions_digest": "e" * 64,
+        "family_results": families,
+    }
+    assert audit_work_equivalence([trial, deepcopy(trial)])["passed"]
+    changed = deepcopy(trial)
+    changed["family_results"]["dummy"]["prediction_folds"][4]["predictions_digest"] = "changed"
+    assert not audit_work_equivalence([trial, changed])["passed"]
+    changed = deepcopy(trial)
+    changed["family_results"]["dummy"]["fold_results"][2]["status"] = "failed"
+    assert not audit_work_equivalence([trial, changed])["passed"]
+    changed = deepcopy(trial)
+    changed["family_results"]["dummy"]["fold_results"][2]["metrics"]["recall"] = 0.25
+    assert not audit_work_equivalence([trial, changed])["passed"]
+
+
 @pytest.mark.parametrize("task", list(TaskType))
 def test_baseline_uses_every_frozen_fold_and_is_reproducible(tmp_path, task):
     context = context_for(tmp_path, task)

@@ -87,6 +87,10 @@ class WorkerSupervisor:
         poll_seconds: float = DEFAULT_POLL_SECONDS,
         owner_token: str = "supervisor",
         generation: int | None = None,
+        admission_context=None,
+        reconcile_tracking=None,
+        execution_body=None,
+        prepare_input=None,
     ) -> None:
         if not isinstance(repository, JobRepository):
             raise TypeError("JobRepository required")
@@ -94,6 +98,10 @@ class WorkerSupervisor:
         if not isinstance(limits, ResourceLimits):
             raise ValueError("limits must be ResourceLimits")
         self.repository = repository
+        self.admission_context = admission_context
+        self._reconcile_tracking = reconcile_tracking
+        self._execution_body = execution_body
+        self._prepare_input = prepare_input
         self.limits = limits
         self.workload = control.check_workload(workload)
         effective_options = workload_options if workload_options is not None else options
@@ -131,6 +139,13 @@ class WorkerSupervisor:
     # -- public API ---------------------------------------------------------
     def run_once(self) -> JobRecord | None:
         """Claim the oldest queued job, execute it in a child and publish a result."""
+        context = self.admission_context
+        if os.name == "nt" or context is not None:
+            from apps.api.workers.admission_context import require_context
+            from apps.api.workers.admission import Phase, Blocked
+            require_context(context, Phase.RESERVED, role="supervisor")
+            if context.repository is not self.repository:
+                raise Blocked("LOCAL_REPOSITORY_MISMATCH")
         self.last_child_pid = None
         self.child_exit_code = None
         self.last_result = None
@@ -142,9 +157,15 @@ class WorkerSupervisor:
         self.finalization_input = None
         if not self.repository.reconcile_worker():
             return None
-        from ml.tracking.reconcile import reconcile_orphans
+        if self._reconcile_tracking is None:
+            from ml.tracking.reconcile import reconcile_orphans
+        else:
+            reconcile_orphans = self._reconcile_tracking
         try:
-            reconcile_orphans(self.repository)
+            if context is not None:
+                context.external_call("tracking_reconciliation", lambda: reconcile_orphans(self.repository))
+            else:
+                reconcile_orphans(self.repository)
         except Exception:
             # Do not start another attempt while cross-store recovery is unknown.
             logger.warning("Tracking reconciliation unavailable; worker remains idle")
@@ -157,18 +178,33 @@ class WorkerSupervisor:
                   else "finalization" if self.workload == "finalization" else "cv"),
         )
         if claimed is None:
+            if context is not None:
+                context.release()
             return None
         if not claimed.attempt_id:  # pragma: no cover - claim always stamps one
             raise RuntimeError("Claimed job has no attempt identity")
         logger.info("Supervisor claimed job %s", claimed.job_id)
-        return self._execute(claimed)
+        result = self._execute(claimed)
+        if context is not None:
+            context.quiesce()
+            context.release()
+        return result
 
     # -- execution ----------------------------------------------------------
     def _execute(self, job: JobRecord) -> JobRecord:
+        if os.name == "nt" or self.admission_context is not None:
+            from apps.api.workers.admission_context import require_context
+            from apps.api.workers.admission import Phase
+            require_context(self.admission_context, Phase.LOCAL_READY)
         assert job.attempt_id is not None
         try:
             self.repository.record_progress(self.owner, job.job_id, "starting")
-            if job.kind == "finalization":
+            if self._prepare_input is not None:
+                if self.admission_context is not None:
+                    self.admission_context.external_call("prepare_input", lambda: self._prepare_input(self.repository, job))
+                else:
+                    self._prepare_input(self.repository, job)
+            elif job.kind == "finalization":
                 import json
                 from apps.api.services.workflow import load_refit_experiment
                 from ml.contracts import FrozenSelection, ResourceLimits, TaskType
@@ -234,6 +270,10 @@ class WorkerSupervisor:
         return self._publish(job, job.attempt_id, outcome)
 
     def _publish(self, job: JobRecord, attempt_id: str, outcome: _Outcome) -> JobRecord:
+        if os.name == "nt" or self.admission_context is not None:
+            from apps.api.workers.admission_context import require_context
+            from apps.api.workers.admission import Phase
+            require_context(self.admission_context, Phase.RUNNING)
         # Telemetry is diagnostics, not the result, so it is validated before the
         # terminal transaction. A value the audit trail cannot render must not
         # abort publication and strand the job in ``running`` holding the slot.
@@ -254,24 +294,9 @@ class WorkerSupervisor:
                     telemetry=telemetry,
                 )
             else:
-                from apps.api.database.repository import _now
-                with self.repository._transaction() as db:
-                    current = self.repository._owned_running_row(db, self.owner, job.job_id)
-                    if current["attempt_id"] != attempt_id:
-                        raise ConflictError("Attempt does not own this job")
-                    fin = db.execute("SELECT * FROM finalizations WHERE refit_job_id=?", (job.job_id,)).fetchone()
-                    if fin and fin["evaluation_started_at"] is not None:
-                        if current["cancel_requested"] or not self.repository._try_recover_staged_final_bundle(db, fin, attempt_id, _now()):
-                            db.execute("UPDATE finalizations SET state='locked_failed',updated_at=? WHERE finalization_id=?", (_now(), fin["finalization_id"]))
-                            db.execute("UPDATE jobs SET state=?,stage=?,safe_error=?,updated_at=? WHERE job_id=?", (outcome.state, outcome.stage, outcome.code, _now(), job.job_id))
-                            db.execute("UPDATE worker_lease SET owner_token=NULL,active_job_id=NULL WHERE singleton=1")
-                        else:
-                            db.execute("UPDATE worker_lease SET owner_token=NULL,active_job_id=NULL WHERE singleton=1")
-                    elif fin:
-                        db.execute("UPDATE finalizations SET state='retryable_pre_evaluation',updated_at=? WHERE finalization_id=?", (_now(), fin["finalization_id"]))
-                        db.execute("UPDATE jobs SET state=?,stage=?,safe_error=?,updated_at=? WHERE job_id=?", (outcome.state, outcome.stage, outcome.code, _now(), job.job_id))
-                        db.execute("UPDATE worker_lease SET owner_token=NULL,active_job_id=NULL WHERE singleton=1")
-                return self.repository.get_job(job.job_id)
+                if self.admission_context is not None:
+                    return self.admission_context.external_call("finalization_terminal", lambda: self._finalization_terminal(job, attempt_id, outcome))
+                return self._finalization_terminal(job, attempt_id, outcome)
         if outcome.state == "completed" and self.workload == "classical":
             try:
                 from ml.tracking.publication import stage_attempt
@@ -310,6 +335,26 @@ class WorkerSupervisor:
                 logger.warning("Could not persist publication failure for job %s", job.job_id)
                 raise
 
+    def _finalization_terminal(self, job, attempt_id, outcome):
+        from apps.api.database.repository import _now
+        with self.repository._transaction() as db:
+            current = self.repository._owned_running_row(db, self.owner, job.job_id)
+            if current["attempt_id"] != attempt_id:
+                raise ConflictError("Attempt does not own this job")
+            fin = db.execute("SELECT * FROM finalizations WHERE refit_job_id=?", (job.job_id,)).fetchone()
+            if fin and fin["evaluation_started_at"] is not None:
+                if current["cancel_requested"] or not self.repository._try_recover_staged_final_bundle(db, fin, attempt_id, _now()):
+                    db.execute("UPDATE finalizations SET state='locked_failed',updated_at=? WHERE finalization_id=?", (_now(), fin["finalization_id"]))
+                    db.execute("UPDATE jobs SET state=?,stage=?,safe_error=?,updated_at=? WHERE job_id=?", (outcome.state, outcome.stage, outcome.code, _now(), job.job_id))
+                    db.execute("UPDATE worker_lease SET owner_token=NULL,active_job_id=NULL WHERE singleton=1")
+                else:
+                    db.execute("UPDATE worker_lease SET owner_token=NULL,active_job_id=NULL WHERE singleton=1")
+            elif fin:
+                db.execute("UPDATE finalizations SET state='retryable_pre_evaluation',updated_at=? WHERE finalization_id=?", (_now(), fin["finalization_id"]))
+                db.execute("UPDATE jobs SET state=?,stage=?,safe_error=?,updated_at=? WHERE job_id=?", (outcome.state, outcome.stage, outcome.code, _now(), job.job_id))
+                db.execute("UPDATE worker_lease SET owner_token=NULL,active_job_id=NULL WHERE singleton=1")
+        return self.repository.get_job(job.job_id)
+
     def _telemetry(self) -> dict[str, object]:
         # ``get`` rather than ``[]``: a sampler summary missing a key must not
         # abort publication and leave the job stuck in ``running``.
@@ -325,6 +370,12 @@ class WorkerSupervisor:
         return telemetry
 
     def _spawn_and_wait(self, job: JobRecord, attempt_id: str) -> _Outcome:
+        admission = self.admission_context
+        if os.name == "nt" or admission is not None:
+            from apps.api.workers.admission_context import require_context, ChildChannel
+            from apps.api.workers.admission import Phase
+            require_context(admission, Phase.LOCAL_READY)
+            admission.spawn_intent()
         context = multiprocessing.get_context("spawn")
         messages = context.Queue()
         if job.kind == "finalization":
@@ -347,6 +398,19 @@ class WorkerSupervisor:
                             if self.classical_input is not None else {})
         self._cancel_event = context.Event()
         start_event = context.Event()
+        parent_admission, child_admission = context.Pipe() if admission is not None else (None, None)
+        parent_input = child_input = None
+        prepared_payload = {}
+        if admission is not None:
+            for key in ("classical_input", "finalization_input"):
+                value = child_kwargs.pop(key, None)
+                if value is not None:
+                    prepared_payload[key] = value
+            if prepared_payload:
+                child_input, parent_input = context.Pipe(duplex=False)
+                child_kwargs["input_channel"] = child_input
+            child_kwargs["metadata_identity"] = admission.record["identity"]
+            child_kwargs.update(admission_channel=ChildChannel(child_admission, attempt_id), work_body=self._execution_body)
         process = context.Process(
             target=execute.child_main,
             args=(job.job_id, attempt_id, self._child_limits(), target_workload,
@@ -358,6 +422,11 @@ class WorkerSupervisor:
         sampler: monitor.ChildSampler | None = None
         try:
             process.start()
+            if child_admission is not None:
+                child_admission.close()
+                if child_input is not None:
+                    child_input.close()
+                admission.observe_spawn(process)
             if child_fold is not None:
                 child_fold.close()
             if child_eval is not None:
@@ -366,6 +435,11 @@ class WorkerSupervisor:
             self._child_created = monitor.process_creation_time(process.pid)
             self.repository.record_child(self.owner, job.job_id, attempt_id,
                                          process.pid, self._child_created)
+            if admission is not None:
+                admission.authorize(process, parent_admission, attempt_id)
+                if parent_input is not None:
+                    parent_input.send(prepared_payload)
+                    parent_input.close()
             start_event.set()
             logger.info("Spawned execution child pid=%s", process.pid)
             # A child that dies before psutil can read its creation time stays
@@ -385,6 +459,12 @@ class WorkerSupervisor:
                 process.join(5.0)
             raise
         finally:
+            if parent_admission is not None:
+                parent_admission.close()
+            if parent_input is not None:
+                parent_input.close()
+            if child_input is not None:
+                child_input.close()
             self._shutdown(process, messages, sampler)
             if parent_fold is not None:
                 parent_fold.close()
@@ -429,6 +509,8 @@ class WorkerSupervisor:
             # Never free the slot merely because cleanup failed. Reconciliation
             # requires proof of death, including when identity was inaccessible.
             raise ConflictError("Execution child is still alive or unverified")
+        if self.admission_context is not None:
+            self.admission_context._fault("child_exit")
 
     def _child_limits(self) -> dict[str, object]:
         """Only settings the child actually applies; it never enforces its own cap.
@@ -455,6 +537,7 @@ class WorkerSupervisor:
         mlp_completed = 0
         fold_proof = None
         fold_closed = False
+        evaluation_capability = None
         while True:
             now = perf_counter()
             # This is a control channel, not best-effort progress. The child
@@ -474,11 +557,19 @@ class WorkerSupervisor:
                                     self.repository, fin_dict["finalization_id"], eval_msg[1],
                                     owner=self.owner, job_id=job.job_id, attempt_id=job.attempt_id,
                                 )
+                                evaluation_capability = capability
                                 self._evaluation_pipe.send(("capability", capability))
                             except Exception as e:
                                 logger.warning("start_evaluation failed: %s", e)
                                 self._evaluation_pipe.send(("error", None))
                                 return _Outcome("failed", "failed", "evaluation_start_failed")
+                        elif eval_msg[0] == "consume_holdout" and self.admission_context is not None:
+                            if evaluation_capability is None or eval_msg[1] != evaluation_capability:
+                                self._evaluation_pipe.send(("error", None))
+                                return _Outcome("failed", "failed", "evaluation_start_failed")
+                            fin = self.repository.consume_holdout_authorization(evaluation_capability)
+                            evaluation_capability = None
+                            self._evaluation_pipe.send(("holdout_authorized", fin))
                         elif eval_msg[0] == "staged":
                             self._staged_finalization = (eval_msg[1], eval_msg[2], self.finalization_input[3]["finalization_id"])
                 except EOFError:

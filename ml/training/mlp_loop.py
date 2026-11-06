@@ -1,6 +1,7 @@
 """PyTorch CPU MLP training loop with explicit modes, weighted loss, and RunControl."""
 
 from dataclasses import dataclass, field
+from copy import deepcopy
 import hashlib
 from time import perf_counter
 from typing import Callable
@@ -254,6 +255,7 @@ class MLPFoldResult:
     outer_val_row_ids: tuple[int, ...]
     derived_seed: int
     fit_seconds: float
+    optimizer_parameters: dict
 
     @property
     def best_epoch(self) -> int:
@@ -402,6 +404,18 @@ def train_mlp_fold(
     model = make_mlp(in_features=in_features, seed=derived_seed, task=task)
     optimizer = create_optimizer(model, lr=1e-3)
 
+    def optimizer_snapshot() -> dict:
+        return {
+            "class": f"{type(optimizer).__module__}.{type(optimizer).__qualname__}",
+            "param_groups": [
+                {**deepcopy({key: value for key, value in group.items() if key != "params"}),
+                 "parameter_count": sum(p.numel() for p in group["params"])}
+                for group in optimizer.param_groups
+            ],
+        }
+
+    initial_optimizer = optimizer_snapshot()
+
     if loss_fn is None:
         loss_fn = get_task_loss(task)
 
@@ -434,4 +448,5 @@ def train_mlp_fold(
         outer_val_row_ids=manifest.validation_row_ids,
         derived_seed=derived_seed,
         fit_seconds=fit_seconds,
+        optimizer_parameters={"initial": initial_optimizer, "final": optimizer_snapshot()},
     )

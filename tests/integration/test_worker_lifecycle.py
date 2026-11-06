@@ -24,6 +24,26 @@ def wait_for(predicate, seconds=15):
     pytest.fail("Timed out waiting for worker state")
 
 
+def wait_for_fitting(repo, job_id, seconds=15):
+    """Fail promptly with the persisted reason if the worker exits before fitting."""
+    deadline = perf_counter() + seconds
+    while perf_counter() < deadline:
+        job = repo.get_job(job_id)
+        if job.stage == "fitting":
+            return
+        if job.state in ("completed", "failed", "cancelled", "interrupted"):
+            pytest.fail(f"Worker ended before fitting: state={job.state}, reason={job.safe_error}")
+        sleep(0.02)
+    pytest.fail("Timed out waiting for fitting")
+
+
+def test_fitting_wait_reports_terminal_failure_without_waiting_for_timeout():
+    from types import SimpleNamespace
+    repo = SimpleNamespace(get_job=lambda _id: SimpleNamespace(stage="failed", state="failed", safe_error="resource_pressure"))
+    with pytest.raises(pytest.fail.Exception, match="resource_pressure"):
+        wait_for_fitting(repo, "job", seconds=0.1)
+
+
 def test_queued_cancel_never_spawns(tmp_path):
     repo = JobRepository(tmp_path / "jobs.sqlite3")
     job = _queued_job(repo, tmp_path)
@@ -219,7 +239,7 @@ def test_version_one_metadata_migrates_without_losing_queued_jobs(tmp_path):
     assert migrated.get_job(job.job_id).state == "queued"
     assert _supervisor(migrated).run_once().state == "completed"
     with sqlite3.connect(repo.path) as db:
-        assert db.execute("PRAGMA user_version").fetchone()[0] == 6
+        assert db.execute("PRAGMA user_version").fetchone()[0] == 7
 
 
 def native_fit_child(job_id, attempt_id, limits, workload, options, messages, cancel_event, start_event):
@@ -252,14 +272,14 @@ def test_cancel_during_real_native_fit_terminates_within_ten_seconds(tmp_path, m
     monkeypatch.setattr(execute, "child_main", native_fit_child)
     with ThreadPoolExecutor(max_workers=1) as pool:
         future = pool.submit(worker.run_once)
-        wait_for(lambda: repo.get_job(job.job_id).stage == "fitting")
-        started = perf_counter()
-        repo.request_cancel(job.job_id)
         try:
+            wait_for_fitting(repo, job.job_id)
+            started = perf_counter()
+            repo.request_cancel(job.job_id)
             final = future.result(timeout=12)
         finally:
-            if not future.done() and psutil.pid_exists(worker.last_child_pid):
-                psutil.Process(worker.last_child_pid).terminate()
+            if not future.done():
+                repo.request_cancel(job.job_id)
     assert perf_counter() - started < 10
     assert final.state == "cancelled"
     assert worker.last_result is None

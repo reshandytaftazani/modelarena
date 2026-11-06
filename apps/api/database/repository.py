@@ -6,27 +6,49 @@ alone never frees this slot. Paths here are trusted app-owned
 local paths, not transport input. Connections are per operation and always close.
 """
 
+from __future__ import annotations
+
 from contextlib import contextmanager
+from functools import wraps
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 import hashlib
 import json
 import logging
+import os
 from pathlib import Path
 import sqlite3
 from typing import Iterator
 from uuid import uuid4
 
 import secrets
-from apps.api.database.schema import (DELETION_INTENTS_SQL, EVALUATION_AUTH_SQL, FINALIZATIONS_SQL, JOB_PROGRESS_SQL, SCHEMA_SQL, SCHEMA_VERSION,
+from apps.api.database.schema import (COLLECTOR_ADMISSION_SQL, DELETION_INTENTS_SQL, EVALUATION_AUTH_SQL, FINALIZATIONS_SQL, JOB_PROGRESS_SQL, SCHEMA_SQL, SCHEMA_VERSION,
                                       SCOPE_LOCK_MARKERS_SQL, SCOPE_TOMBSTONES_SQL,
                                       WORKER_PRESENCE_SQL, WORKER_PROCESSES_SQL)
 from apps.api.workers.monitor import process_liveness
 from apps.api.workers.control import check_safe_error, check_stage, check_state
 from ml.contracts import DatasetConfig, DatasetProfile, FrozenSelection, ResourceLimits, RunConfig, SplitManifest, TaskType, TrainingContext
-from ml.data.csv_io import ValidatedDataset
-from ml.data.splits import _config_digest, manifest_json, verify_manifest
-from ml.evaluation.metrics import metric_direction
+from typing import TYPE_CHECKING
+if TYPE_CHECKING:
+    from ml.data.csv_io import ValidatedDataset
+
+
+def execution_mutation(method):
+    """Enter host ordering before opening any local execution transaction."""
+    @wraps(method)
+    def guarded(self, *args, **kwargs):
+        context = getattr(self, "execution_context", None)
+        if context is not None:
+            if method.__name__ in ("heartbeat", "record_progress", "record_work_progress"):
+                bridge = context.routine_call
+            else:
+                bridge = context.external_call if method.__name__ in ("publish_finalization", "start_evaluation") else context.local_call
+            return bridge(method.__name__, lambda: method(self, *args, **kwargs))
+        if os.name == "nt" or getattr(self, "coordinated", False):
+            from apps.api.workers.admission import Blocked
+            raise Blocked("ADMISSION_REQUIRED")
+        return method(self, *args, **kwargs)
+    return guarded
 
 logger = logging.getLogger(__name__)
 
@@ -148,12 +170,15 @@ class JobRepository:
         self.path = Path(path).absolute()
         self.busy_timeout_ms = busy_timeout_ms
         self.begin_retries = begin_retries
+        self.coordinated = False
+        self.execution_context = None
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self._initialize()
 
     @contextmanager
     def _connection(self) -> Iterator[sqlite3.Connection]:
-        db = sqlite3.connect(self.path, timeout=self.busy_timeout_ms / 1000, isolation_level=None)
+        target = self.path.as_uri() + "?mode=rw" if self.coordinated else self.path
+        db = sqlite3.connect(target, uri=self.coordinated, timeout=self.busy_timeout_ms / 1000, isolation_level=None)
         try:
             db.row_factory = sqlite3.Row
             db.execute("PRAGMA foreign_keys=ON")
@@ -179,6 +204,8 @@ class JobRepository:
             self._begin(db)
             try:
                 yield db
+                if self.coordinated and self.execution_context is not None:
+                    self.execution_context.stamp_transaction(db)
                 db.commit()
             except BaseException:
                 db.rollback()
@@ -204,6 +231,9 @@ class JobRepository:
                             db.execute(statement)
                             statement = ""
                     db.execute(EVALUATION_AUTH_SQL)
+                    db.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
+                elif version == 6:
+                    db.execute(COLLECTOR_ADMISSION_SQL)
                     db.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
                 elif version == 5:
                     db.execute(EVALUATION_AUTH_SQL)
@@ -262,6 +292,7 @@ class JobRepository:
                     db.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
                 elif version != SCHEMA_VERSION:
                     raise ValueError("Unsupported metadata schema version")
+                db.execute(COLLECTOR_ADMISSION_SQL)
                 db.commit()
             except BaseException:
                 db.rollback()
@@ -274,6 +305,8 @@ class JobRepository:
         Dataset/config feasibility and profiling are completed before entering
         this transaction. No private upload path exists until upload services.
         """
+        from ml.data.splits import _config_digest, manifest_json, verify_manifest
+        from ml.evaluation.metrics import metric_direction
         if (not verify_manifest(split) or split.dataset_sha256 != data.canonical_sha256
                 or split.row_count != data.row_count or split.config_sha256 != _config_digest(config)
                 or run.split_seed != split.split_seed or profile.partition != "training"
@@ -332,6 +365,7 @@ class JobRepository:
         This is not a source-content verifier: callers must obtain the context
         from the trusted prepare_experiment/training_from_manifest boundary.
         """
+        from ml.data.splits import manifest_json
         if not isinstance(context, TrainingContext) or not isinstance(run, RunConfig):
             raise ValueError("Trusted training context and run required")
         with self._connection() as db:
@@ -415,6 +449,48 @@ class JobRepository:
         with self._connection() as db:
             return int(db.execute("SELECT generation FROM worker_lease WHERE singleton=1").fetchone()[0])
 
+    @execution_mutation
+    def reserve_collector(self, lock_path: Path, token: str, pid: int, created: float) -> None:
+        """Reserve the shared slot and create its durable collector lock atomically enough to fail closed."""
+        _text(token)
+        _process_identity(pid, created)
+        stage = getattr(self.execution_context, "role", "full") if self.execution_context else "full"
+        if lock_path != self.path.parent / "benchmarks" / f"{stage}.lock":
+            raise ValueError("Unexpected collector lock path")
+        with self._transaction() as db:
+            if db.execute("SELECT 1 FROM collector_admission").fetchone():
+                raise ConflictError("Collector admission is already reserved")
+            lease = db.execute("SELECT * FROM worker_lease WHERE singleton=1").fetchone()
+            if (lease is None or lease["active_job_id"] is not None or lease["owner_token"] is not None
+                    or db.execute("SELECT 1 FROM jobs WHERE state='running'").fetchone()):
+                raise ConflictError("Worker execution slot is occupied or unknown")
+            db.execute("INSERT INTO collector_admission VALUES(1,?,?,?)", (token, pid, created))
+            fd = os.open(lock_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+            with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                json.dump({"pid": pid, "process_created": created, "admission_token": token,
+                           "created_at_utc": _now()}, handle)
+                handle.flush()
+                os.fsync(handle.fileno())
+
+    @execution_mutation
+    def release_collector(self, lock_path: Path, token: str, pid: int, created: float) -> None:
+        """Release only the exact owner; crashes leave at least one durable blocker."""
+        stage = getattr(self.execution_context, "role", "full") if self.execution_context else "full"
+        if lock_path != self.path.parent / "benchmarks" / f"{stage}.lock":
+            raise ValueError("Unexpected collector lock path")
+        with self._transaction() as db:
+            row = db.execute("SELECT * FROM collector_admission WHERE singleton=1").fetchone()
+            if row is None or (row["token"], row["pid"], row["process_created"]) != (token, pid, created):
+                raise ConflictError("Collector admission ownership is unknown")
+            try:
+                lock = json.loads(lock_path.read_text(encoding="utf-8"))
+            except (OSError, ValueError) as exc:
+                raise ConflictError("Collector lock is unavailable or invalid") from exc
+            if not isinstance(lock, dict) or (lock.get("admission_token"), lock.get("pid"), lock.get("process_created")) != (token, pid, created):
+                raise ConflictError("Collector lock ownership is unknown")
+            lock_path.unlink()
+            db.execute("DELETE FROM collector_admission WHERE singleton=1 AND token=?", (token,))
+
     def cancel_requested(self, job_id: str) -> bool:
         """Cheap read of user intent; the worker decides how to act on it."""
         _text(job_id)
@@ -424,10 +500,21 @@ class JobRepository:
                 raise NotFoundError("Job not found")
             return bool(row[0])
 
+    @execution_mutation
     def claim_next(self, owner: WorkerIdentity, *, supervisor_process: tuple[int, float] | None = None, kind: str | None = None) -> JobRecord | None:
         if not isinstance(owner, WorkerIdentity):
             raise TypeError("WorkerIdentity required")
         with self._transaction() as db:
+            if db.execute("SELECT 1 FROM collector_admission WHERE singleton=1").fetchone():
+                return None
+            try:
+                (self.path.parent / "benchmarks" / "full.lock").stat()
+            except FileNotFoundError:
+                pass
+            except OSError:
+                return None
+            else:
+                return None
             lease = db.execute("SELECT * FROM worker_lease WHERE singleton=1").fetchone()
             if (lease["generation"] != owner.generation or lease["active_job_id"] is not None
                     or lease["owner_token"] not in (None, owner.owner_token)):
@@ -456,6 +543,7 @@ class JobRepository:
         logger.info("Job claimed: %s", result.job_id)
         return result
 
+    @execution_mutation
     def record_child(self, owner: WorkerIdentity, job_id: str, attempt_id: str,
                      pid: int, created: float) -> None:
         """Persist identity before the child's start gate is opened."""
@@ -469,6 +557,7 @@ class JobRepository:
             if result.rowcount != 1:
                 raise ConflictError("Child identity cannot be replaced")
 
+    @execution_mutation
     def reconcile_worker(self) -> bool:
         """Release only a slot whose supervisor AND registered child are dead.
 
@@ -521,6 +610,7 @@ class JobRepository:
             raise ConflictError("Only unsuccessful terminal CV jobs can be retried")
         return self.enqueue_cv(previous.experiment_id, idempotency_key)
 
+    @execution_mutation
     def heartbeat(self, owner: WorkerIdentity, job_id: str) -> JobRecord:
         """Refresh the lease and job heartbeat for the verified attempt owner."""
         if not isinstance(owner, WorkerIdentity):
@@ -534,6 +624,7 @@ class JobRepository:
                        (now, owner.owner_token))
             return _record(db.execute("SELECT * FROM jobs WHERE job_id=?", (job_id,)).fetchone())
 
+    @execution_mutation
     def record_work_progress(self, owner: WorkerIdentity, job_id: str, family: str, fold_index: int,
                              finished_units: int, total_units: int) -> None:
         """Persist bounded fold work counts only for the current fenced owner."""
@@ -559,6 +650,7 @@ class JobRepository:
             row = db.execute("SELECT family,fold_index,finished_units,total_units FROM job_progress WHERE job_id=?", (job_id,)).fetchone()
         return dict(row) if row is not None else None
 
+    @execution_mutation
     def record_progress(self, owner: WorkerIdentity, job_id: str, stage: str) -> JobRecord:
         """Persist one allowlisted stage; free text can never reach the database."""
         if not isinstance(owner, WorkerIdentity):
@@ -572,6 +664,7 @@ class JobRepository:
                        (stage, now, now, job_id))
             return _record(db.execute("SELECT * FROM jobs WHERE job_id=?", (job_id,)).fetchone())
 
+    @execution_mutation
     def finish_job(self, owner: WorkerIdentity, job_id: str, attempt_id: str, *,
                    state: str, stage: str, safe_error: str | None = None,
                    telemetry: dict[str, object] | None = None,
@@ -636,6 +729,10 @@ class JobRepository:
         return result
 
     def _owned_running_row(self, db: sqlite3.Connection, owner: WorkerIdentity, job_id: str) -> sqlite3.Row:
+        if self.coordinated:
+            if self.execution_context is None:
+                raise ConflictError("Host binding required")
+            self.execution_context.check_job(db, job_id)
         row = db.execute("SELECT * FROM jobs WHERE job_id=?", (job_id,)).fetchone()
         if row is None:
             raise NotFoundError("Job not found")
@@ -981,6 +1078,7 @@ class JobRepository:
                 if digest_bytes(canonical_bytes(data)) != fin["evidence_sha256"]:
                     raise ConflictError("Frozen selection evidence hash changed")
 
+    @execution_mutation
     def start_evaluation(self, finalization_id: str, expected_digest: str, *,
                          owner: WorkerIdentity, job_id: str, attempt_id: str) -> tuple[str, str]:
         _text(finalization_id)
@@ -1028,10 +1126,12 @@ class JobRepository:
             row = db.execute("SELECT * FROM finalizations WHERE scope_id=?", (scope_id,)).fetchone()
             return dict(row) if row is not None else None
 
+    @execution_mutation
     def consume_fixture_authorization(self, capability) -> dict:
         """Atomically authorize the fixture evaluator; no holdout file is opened."""
         return self._consume_evaluation_authorization(capability, fixture=True)
 
+    @execution_mutation
     def consume_holdout_authorization(self, capability) -> dict:
         """Consume the active attempt's one read, without publishing a result."""
         return self._consume_evaluation_authorization(capability, fixture=False)
@@ -1067,6 +1167,7 @@ class JobRepository:
                 _audit(db, "worker", capability.finalization_id, "holdout_read_authorized")
             return dict(fin)
 
+    @execution_mutation
     def publish_finalization(
         self,
         owner: WorkerIdentity,
@@ -1087,13 +1188,8 @@ class JobRepository:
         if not isinstance(owner, WorkerIdentity):
             raise TypeError("Valid WorkerIdentity required")
         with self._transaction() as db:
-            lease = db.execute("SELECT * FROM worker_lease WHERE singleton=1").fetchone()
-            if (lease["owner_token"] != owner.owner_token or lease["generation"] != owner.generation
-                    or lease["active_job_id"] != job_id):
-                raise ConflictError("Worker lease is stale or not owned")
-
-            job = db.execute("SELECT * FROM jobs WHERE job_id=? AND attempt_id=?", (job_id, attempt_id)).fetchone()
-            if job is None or job["state"] != "running":
+            job = self._owned_running_row(db, owner, job_id)
+            if job["attempt_id"] != attempt_id:
                 raise ConflictError("Job is not running for this attempt")
 
             fin = db.execute("SELECT * FROM finalizations WHERE finalization_id=?", (finalization_id,)).fetchone()

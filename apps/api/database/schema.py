@@ -1,6 +1,37 @@
 """Application schema and additive worker-identity migration, applied explicitly."""
 
-SCHEMA_VERSION = 6
+SCHEMA_VERSION = 7
+
+# Fresh coordinated fixtures only. Never used by the legacy migration path.
+COORDINATED_SQL = """
+CREATE TABLE admission_installation (
+ singleton INTEGER PRIMARY KEY CHECK(singleton=1), installation TEXT NOT NULL, home TEXT NOT NULL
+) STRICT;
+CREATE TABLE admission_operations (
+ id TEXT PRIMARY KEY, reservation TEXT NOT NULL, generation INTEGER NOT NULL,
+ kind TEXT NOT NULL, receipt TEXT NOT NULL
+) STRICT;
+CREATE TABLE admission_jobs (
+ job TEXT PRIMARY KEY REFERENCES jobs(job_id), reservation TEXT NOT NULL,
+ generation INTEGER NOT NULL, attempt TEXT NOT NULL,
+ operation TEXT NOT NULL REFERENCES admission_operations(id)
+) STRICT;
+CREATE TABLE admission_children (
+ reservation TEXT NOT NULL, ordinal INTEGER NOT NULL, identity TEXT NOT NULL,
+ attempt TEXT NOT NULL, terminal INTEGER NOT NULL CHECK(terminal IN (0,1)),
+ checkpoint TEXT, checkpoint_sha256 TEXT,
+ PRIMARY KEY(reservation,ordinal)
+) STRICT;
+"""
+
+COLLECTOR_ADMISSION_SQL = """
+CREATE TABLE IF NOT EXISTS collector_admission (
+    singleton INTEGER PRIMARY KEY CHECK(singleton=1),
+    token TEXT NOT NULL,
+    pid INTEGER NOT NULL,
+    process_created REAL NOT NULL
+);
+"""
 
 EVALUATION_AUTH_SQL = """
 CREATE TABLE IF NOT EXISTS evaluation_authorizations (

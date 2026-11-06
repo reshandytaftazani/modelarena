@@ -43,6 +43,28 @@ def test_make_mlp_default_architecture():
     assert isinstance(layers[4], nn.Linear) and layers[4].in_features == 32 and layers[4].out_features == 1
 
 
+def test_optimizer_endpoint_snapshots_cannot_prove_step_parameters():
+    model = make_mlp(in_features=2, seed=42, task=TaskType.BINARY_CLASSIFICATION)
+    optimizer = create_optimizer(model, lr=0.001)
+    original_step = optimizer.step
+    used = []
+    def transient_step(*args, **kwargs):
+        optimizer.param_groups[0]["lr"] = 0.002
+        used.append(optimizer.param_groups[0]["lr"])
+        try:
+            return original_step(*args, **kwargs)
+        finally:
+            optimizer.param_groups[0]["lr"] = 0.001
+    optimizer.step = transient_step
+    loader = create_dataloader(np.ones((8, 2), dtype=np.float32),
+                               np.array([0, 1] * 4, dtype=np.float32), batch_size=4, seed=42)
+    before = optimizer.param_groups[0]["lr"]
+    train_mlp(model, loader, None, optimizer=optimizer, max_epochs=1, compute_threads=2)
+    after = optimizer.param_groups[0]["lr"]
+    assert before == after == 0.001
+    assert used and all(value == 0.002 for value in used)
+
+
 def test_make_mlp_configurable_hidden_dims():
     model = make_mlp(in_features=8, hidden_dims=(128, 64, 16))
     layers = list(model.net.children())
