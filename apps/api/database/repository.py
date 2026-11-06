@@ -489,6 +489,8 @@ class JobRepository:
             if not isinstance(lock, dict) or (lock.get("admission_token"), lock.get("pid"), lock.get("process_created")) != (token, pid, created):
                 raise ConflictError("Collector lock ownership is unknown")
             lock_path.unlink()
+            if self.execution_context is not None:
+                self.execution_context._fault("collector_lock_unlinked")
             db.execute("DELETE FROM collector_admission WHERE singleton=1 AND token=?", (token,))
 
     def cancel_requested(self, job_id: str) -> bool:

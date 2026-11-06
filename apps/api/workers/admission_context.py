@@ -19,7 +19,7 @@ from typing import Callable
 
 from .admission import (Admission, Blocked, Phase, TestAuthority, _idle,
                         _load, canonical, digest, authorize_child, wait_for_permit)
-from .admission_windows import WindowsAdmissionError, pinned_paths, process_identity
+from .admission_windows import ProcessJob, WindowsAdmissionError, pinned_paths, process_identity
 
 
 def metadata_receipt(db):
@@ -139,6 +139,7 @@ class ExecutionContext:
         self._thread = threading.get_ident()
         self.helpers = []
         self.children = []
+        self.jobs = {}  # ordinal -> accounting job and held existing descendants
         self._self_active = False
         self._fault: Callable[[str], None] = lambda _: None
         with gate._locked(readonly=True) as (_, state, _, _):
@@ -318,12 +319,14 @@ class ExecutionContext:
                 status="intent", evidence=digest(kind))
             state["operations"].append(record)
             self.gate._commit(db, state, head, manifest, "EXTERNAL_INTENT")
+        self._fault("external_intent_" + kind)
         self._op = operation, kind
         try:
             with self._paths():
                 result = callback()
                 self._local_transaction(lambda db: None)
             self._fault("external_local_commit")
+            self._fault("external_local_commit_" + kind)
             with self.gate._locked() as (db, state, head, manifest), self._paths():
                 self.gate._owned(state, self.owner)
                 with self.repository._connection() as local:
@@ -334,6 +337,7 @@ class ExecutionContext:
                 record = next(o for o in state["operations"] if o["id"] == operation)
                 record.update(status="finished", local_after=receipt[0], evidence=receipt[0])
                 self.gate._commit(db, state, head, manifest, "EXTERNAL_CONFIRMED")
+            self._fault("external_confirmed_" + kind)
             return result
         finally:
             self._op = None
@@ -396,6 +400,21 @@ class ExecutionContext:
             ordinal = slot["ordinal"]
             if slot["phase"] != "SPAWN_INTENT" or slot["local"]["attempt"] != attempt:
                 raise Blocked("CHILD_BINDING")
+        # The accounting adapter also verifies/assigns existing child branches
+        # before GO; assigning the launched root alone is insufficient.
+        if ordinal not in self.jobs:
+            try:
+                job = ProcessJob()
+                try:
+                    job.assign(process.sentinel)
+                    if not job.contains(process.sentinel):
+                        raise WindowsAdmissionError("JOB_MEMBERSHIP")
+                except BaseException:
+                    job.close()
+                    raise
+            except WindowsAdmissionError:
+                raise Blocked("DESCENDANT_CONTAINMENT_UNVERIFIED") from None
+            self.jobs[ordinal] = job
         def write(db):
             proof = None
             if checkpoint is not None:
@@ -445,9 +464,9 @@ class ExecutionContext:
             with pinned_paths((path,)):
                 raw = path.read_bytes()
                 active = json.loads(raw)["active_trial"]
-            if (active["host_reservation"] != self.owner.reservation or
-                    active["host_generation"] != self.owner.generation or
-                    active["child_ordinal"] != ordinal or active["child_exact_identity"] != asdict(identity) or
+            expected = dict(host_reservation=self.owner.reservation, host_generation=self.owner.generation,
+                            child_ordinal=ordinal, child_exact_identity=asdict(identity))
+            if (canonical({key: active[key] for key in expected}) != canonical(expected) or
                     active["status"] not in ("completed", "failed", "cancelled", "crashed") or
                     type(active["complete"]) is not bool or
                     active["complete"] != (active["status"] == "completed")):
@@ -472,7 +491,26 @@ class ExecutionContext:
                 raise Blocked("CHILD_EXIT_UNVERIFIED")
             if process_identity(process.pid, held_handle=process.sentinel) != identity:
                 raise Blocked("CHILD_ID_CHANGED")
+        # R1: a direct-child exit does not prove its descendants exited. Missing or
+        # unreadable job accounting is never treated as zero.
+        for process, _, ordinal in self.children:
+            job = self.jobs.get(ordinal)
+            if job is None:
+                raise Blocked("DESCENDANTS_UNVERIFIED")
+            try:
+                if not job.contains(process.sentinel):
+                    raise Blocked("DESCENDANTS_UNVERIFIED")
+                if not job.existing_children_exited():
+                    raise Blocked("DESCENDANTS_ALIVE")
+                alive = job.active_processes()
+            except WindowsAdmissionError:
+                raise Blocked("DESCENDANTS_UNVERIFIED") from None
+            if alive != 0:
+                raise Blocked("DESCENDANTS_ALIVE")
         self._terminal_checkpoint(bind=True)
+        # Binding is a local durable operation. Loss/alteration after its commit
+        # must still refuse quiescence, rather than merely stop the next trial.
+        self._terminal_checkpoint()
         with self.repository._connection() as db:
             if db.execute("SELECT 1 FROM jobs WHERE state='running'").fetchone():
                 raise Blocked("LOCAL_TERMINAL_REQUIRED")
@@ -528,7 +566,10 @@ class ExecutionContext:
                 raise Blocked("CONTEXT_PHASE")
             state["authority"]["generation"] += 1
             state["slot"] = _idle(state["authority"]["generation"])
-        return self._change("RELEASED", idle, cleanup=True)
+        result = self._change("RELEASED", idle, cleanup=True)
+        for job in self.jobs.values():
+            job.close()
+        return result
 
 
 def require_context(context: ExecutionContext | None, *phases, role: str | None = None):

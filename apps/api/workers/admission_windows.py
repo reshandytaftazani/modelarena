@@ -222,6 +222,113 @@ class WindowsMutex:
             self.handle = None
 
 
+class _BasicAccounting(c.Structure):
+    """JOBOBJECT_BASIC_ACCOUNTING_INFORMATION."""
+    _fields_ = [("TotalUserTime", c.c_longlong), ("TotalKernelTime", c.c_longlong),
+                ("ThisPeriodTotalUserTime", c.c_longlong), ("ThisPeriodTotalKernelTime", c.c_longlong),
+                ("TotalPageFaultCount", w.DWORD), ("TotalProcesses", w.DWORD),
+                ("ActiveProcesses", w.DWORD), ("TotalTerminatedProcesses", w.DWORD)]
+
+
+class ProcessJob:
+    """Accounting-only Job Object for processes known to belong to this job.
+
+    Boundary (approved R1 decision): processes created by the assigned child through
+    normal process creation inherit membership and are counted. Processes created by a
+    service on the child's behalf (for example ``Win32_Process.Create``) are outside the
+    cooperative boundary and are NOT covered. No kill-on-close limit is set, so existing
+    parent-death semantics are unchanged. Existing children are verified/assigned
+    before GO and retained by native handle; a snapshot is never exit evidence.
+    """
+    _BASIC_ACCOUNTING = 1  # JobObjectBasicAccountingInformation
+
+    def __init__(self):
+        kernel = _dll("kernel32")
+        handle = _fn(kernel, "CreateJobObjectW", w.HANDLE, c.c_void_p, w.LPCWSTR)(None, None)
+        _check(handle, "JOB_CREATE")
+        self.handle = handle
+        self._descendants: list[tuple[int, ProcessIdentity]] = []
+
+    def assign(self, process_handle: int) -> None:
+        kernel = _dll("kernel32")
+        assign = _fn(kernel, "AssignProcessToJobObject", w.BOOL, w.HANDLE, w.HANDLE)
+        _check(assign(
+            self.handle, process_handle), "JOB_ASSIGN")
+        # Assignment is not retroactive. In particular a venv redirect launcher
+        # can already have created its interpreter. Open only descendants of the
+        # held root, verify exact identities/parentage, and cover each live branch
+        # before it can receive GO. Future ordinary children inherit membership.
+        import psutil
+        pid = _fn(kernel, "GetProcessId", w.DWORD, w.HANDLE)(process_handle)
+        root = process_identity(pid, held_handle=process_handle)
+        pending = [(process_handle, root)]
+        wait = _fn(kernel, "WaitForSingleObject", w.DWORD, w.HANDLE, w.DWORD)
+        try:
+            for parent_handle, parent in pending:
+                _check(wait(parent_handle, 0) == 258, "JOB_CHILDREN_UNVERIFIED")
+                for child in psutil.Process(parent.pid).children():
+                    if len(self._descendants) >= 64:
+                        raise WindowsAdmissionError("JOB_CHILDREN_UNVERIFIED")
+                    handle = _fn(kernel, "OpenProcess", w.HANDLE, w.DWORD, w.BOOL, w.DWORD)(
+                        0x1000 | 0x100000 | 0x100 | 1, False, child.pid)
+                    _check(handle, "JOB_CHILDREN_UNVERIFIED")
+                    try:
+                        identity = process_identity(child.pid, held_handle=handle)
+                    except BaseException:
+                        _fn(kernel, "CloseHandle", w.BOOL, w.HANDLE)(handle)
+                        raise
+                    self._descendants.append((handle, identity))
+                    if (child.ppid() != parent.pid or identity.created < parent.created
+                            or (identity.sid, identity.session) != (root.sid, root.session)
+                            or wait(parent_handle, 0) != 258 or wait(handle, 0) != 258):
+                        raise WindowsAdmissionError("JOB_CHILDREN_UNVERIFIED")
+                    if not self.contains(handle):
+                        _check(assign(self.handle, handle), "JOB_CHILDREN_UNVERIFIED")
+                    _check(self.contains(handle), "JOB_CHILDREN_UNVERIFIED")
+                    pending.append((handle, identity))
+        except (psutil.Error, OSError):
+            raise WindowsAdmissionError("JOB_CHILDREN_UNVERIFIED") from None
+
+    def existing_children_exited(self) -> bool:
+        """Only held identities and signaled handles prove known children exited."""
+        wait = _fn(_dll("kernel32"), "WaitForSingleObject", w.DWORD, w.HANDLE, w.DWORD)
+        for handle, identity in self._descendants:
+            if process_identity(identity.pid, held_handle=handle) != identity or not self.contains(handle):
+                raise WindowsAdmissionError("JOB_CHILDREN_UNVERIFIED")
+            status = wait(handle, 0)
+            if status == 258:
+                return False
+            _check(status == 0, "JOB_CHILDREN_UNVERIFIED")
+        return True
+
+    def active_processes(self) -> int:
+        """Live processes in the job; any failure raises, never reads as zero."""
+        if not self.handle:
+            raise WindowsAdmissionError("JOB_CLOSED")
+        info = _BasicAccounting()
+        _check(_fn(_dll("kernel32"), "QueryInformationJobObject", w.BOOL, w.HANDLE, c.c_int,
+                   c.c_void_p, w.DWORD, c.c_void_p)(
+            self.handle, self._BASIC_ACCOUNTING, c.byref(info), c.sizeof(info), None), "JOB_QUERY")
+        return int(info.ActiveProcesses)
+
+    def contains(self, process_handle: int) -> bool:
+        """Check the held process against this exact job, including after exit."""
+        if not self.handle:
+            raise WindowsAdmissionError("JOB_CLOSED")
+        member = w.BOOL()
+        _check(_fn(_dll("kernel32"), "IsProcessInJob", w.BOOL, w.HANDLE, w.HANDLE,
+                   c.POINTER(w.BOOL))(process_handle, self.handle, c.byref(member)), "JOB_MEMBERSHIP")
+        return bool(member.value)
+
+    def close(self) -> None:
+        for handle, _ in self._descendants:
+            _fn(_dll("kernel32"), "CloseHandle", w.BOOL, w.HANDLE)(handle)
+        self._descendants.clear()
+        if self.handle:
+            _fn(_dll("kernel32"), "CloseHandle", w.BOOL, w.HANDLE)(self.handle)
+            self.handle = None
+
+
 @dataclass(frozen=True)
 class FileIdentity:
     volume: int

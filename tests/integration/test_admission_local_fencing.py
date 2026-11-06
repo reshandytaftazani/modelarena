@@ -161,15 +161,16 @@ def test_finalization_ledger_preserves_start_boundary(tmp_path, post_start):
     no_ml()
 
 
-@pytest.mark.parametrize("stale", ["reservation", "generation", "job_owner", "job_generation", "attempt"])
-def test_finalization_cancel_requires_all_current_fences(tmp_path, stale):
+@pytest.mark.parametrize("cancel", [False, True])
+@pytest.mark.parametrize("stale", ["reservation", "generation", "job_owner", "job_generation", "attempt", "lease_owner", "lease_generation", "job_attempt"])
+def test_finalization_cancel_requires_all_current_fences(tmp_path, stale, cancel):
     ctx = context(tmp_path, "supervisor")
     seed_finalization(ctx.repository, post_start=True)
     owner = WorkerIdentity("worker", ctx.repository.lease_generation())
     job = ctx.repository.claim_next(owner)
     with ctx.repository._transaction() as db:
         db.execute("UPDATE finalizations SET attempt_id=?", (job.attempt_id,))
-        db.execute("UPDATE jobs SET cancel_requested=1 WHERE job_id=?", (job.job_id,))
+        db.execute("UPDATE jobs SET cancel_requested=? WHERE job_id=?", (int(cancel), job.job_id))
         if stale == "reservation":
             db.execute("UPDATE admission_jobs SET reservation='stale' WHERE job=?", (job.job_id,))
         elif stale == "generation":
@@ -178,16 +179,53 @@ def test_finalization_cancel_requires_all_current_fences(tmp_path, stale):
             db.execute("UPDATE jobs SET owner_token='stale' WHERE job_id=?", (job.job_id,))
         elif stale == "job_generation":
             db.execute("UPDATE jobs SET owner_generation=owner_generation+1 WHERE job_id=?", (job.job_id,))
-        else:
+        elif stale == "attempt":
             db.execute("UPDATE admission_jobs SET attempt='stale' WHERE job=?", (job.job_id,))
+        elif stale == "lease_owner":
+            db.execute("UPDATE worker_lease SET owner_token='stale'")
+        elif stale == "lease_generation":
+            db.execute("UPDATE worker_lease SET generation=generation+1")
+        else:
+            db.execute("UPDATE jobs SET attempt_id='stale' WHERE job_id=?", (job.job_id,))
     def snapshot():
         with ctx.repository._connection() as db:
-            return [tuple(row) for table in ("jobs", "finalizations", "worker_lease", "scope_lock_markers")
+            return [tuple(row) for table in ("jobs", "finalizations", "worker_lease", "scope_lock_markers", "admission_jobs", "evaluation_authorizations", "audit_events")
                     for row in db.execute(f"SELECT * FROM {table}")]
     before = snapshot()
     with pytest.raises((Blocked, ConflictError)):
         ctx.repository.publish_finalization(owner, job.job_id, job.attempt_id, "fin", "unused", "unused")
     assert snapshot() == before
+    no_ml()
+
+
+@pytest.mark.parametrize("method", ["heartbeat", "record_progress", "record_work_progress"])
+@pytest.mark.parametrize("stale", ["host", "owner", "generation", "attempt", "operation"])
+def test_routine_updates_preserve_bytes_on_stale_fence(tmp_path, method, stale):
+    ctx = context(tmp_path, "supervisor")
+    seed_job(ctx.repository)
+    owner = WorkerIdentity("worker", ctx.repository.lease_generation())
+    job = ctx.repository.claim_next(owner)
+    if stale == "host":
+        ctx.owner = replace(ctx.owner, generation=ctx.owner.generation + 1)
+    else:
+        with ctx.repository._transaction() as db:
+            if stale == "owner":
+                db.execute("UPDATE worker_lease SET owner_token='stale'")
+            elif stale == "generation":
+                db.execute("UPDATE worker_lease SET generation=generation+1")
+            elif stale == "attempt":
+                db.execute("UPDATE admission_jobs SET attempt='stale'")
+            else:
+                db.execute("INSERT INTO admission_operations VALUES('unrelated',?,?,?,?)",
+                    (ctx.owner.reservation, ctx.owner.generation, "unrelated", "receipt"))
+                db.execute("UPDATE admission_jobs SET operation='unrelated'")
+    paths = (ctx.repository.path, ctx.gate.authority.database, ctx.gate.authority.witness)
+    before = [p.read_bytes() for p in paths]
+    arguments = {"heartbeat": (), "record_progress": ("fitting",),
+                 "record_work_progress": ("ridge", 0, 1, 8)}[method]
+    with pytest.raises((Blocked, ConflictError)):
+        getattr(ctx.repository, method)(owner, job.job_id, *arguments)
+    assert before == [p.read_bytes() for p in paths]
     no_ml()
 
 
@@ -218,6 +256,7 @@ def test_routine_progress_keeps_host_history_fixed_and_refuses_stale_owner(tmp_p
 
 @pytest.mark.parametrize("tombstone", ["reserved", "consumed"])
 def test_admitted_finalization_cannot_bypass_tombstone(tmp_path, tombstone):
+    from apps.api.workers.supervisor import WorkerSupervisor
     from apps.api.services.retention import _scope_hmac
     from apps.api.workers.admission import digest
     ctx = context(tmp_path, "supervisor")
@@ -227,10 +266,23 @@ def test_admitted_finalization_cannot_bypass_tombstone(tmp_path, tombstone):
     with ctx.repository._transaction() as db:
         db.execute("INSERT INTO scope_tombstones VALUES(?,1,?)",
                    (_scope_hmac(key, digest("canonical"), "target", "regression"), tombstone))
-    owner = WorkerIdentity("worker", ctx.repository.lease_generation())
-    ctx.repository.claim_next(owner)
-    with pytest.raises(ConflictError, match="Deleted holdout scope is locked"):
-        ctx.repository.reserve_finalization("scope", "candidate", digest("candidate"), experiment_id="exp")
+    observed = []
+    def prepare(repository, job):
+        def rows():
+            with repository._connection() as db:
+                return {table: [tuple(row) for row in db.execute(f"SELECT * FROM {table}")]
+                        for table in ("scope_tombstones", "finalizations", "scope_lock_markers", "jobs", "worker_lease", "evaluation_authorizations")}
+        before = rows()
+        with pytest.raises(ConflictError, match="Deleted holdout scope is locked"):
+            repository.reserve_finalization("scope", "candidate", digest("candidate"), experiment_id="exp")
+        assert rows() == before
+        observed.append(True)
+    WorkerSupervisor(ctx.repository, workload="finalization", admission_context=ctx,
+        reconcile_tracking=tracking_noop, prepare_input=prepare,
+        execution_body=Marker(str(tmp_path / "marker"), str(ctx.gate.authority.root))).run_once()
+    assert observed == [True]
+    assert ctx.gate.inspect_authority().phase is Phase.IDLE
+    assert (ctx.repository.path.parent / "scope-tombstone.key").read_bytes() == key
     with ctx.repository._connection() as db:
         assert db.execute("SELECT state FROM scope_tombstones").fetchone()[0] == tombstone
         assert db.execute("SELECT count(*) FROM evaluation_authorizations").fetchone()[0] == 0
