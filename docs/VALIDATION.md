@@ -3560,3 +3560,20 @@ remain an exact prefix. The existing ignored implementation plan was updated in 
 and fingerprinted; its .gitignore exclusion was preserved. Final document/graph hashes
 are also stored in the fresh evidence directory as `final-fingerprint.json`. No commit
 or push was made.
+
+## Day 21 P2 accepted after independent re-review — 2026-11-07
+
+**P2 ACCEPTED; R1–R5 CLOSED**, per the owner's independent re-review decision for the recorded bounded cooperative scope. Day 21/G3 and Stage 1 remain **BLOCKED**; production remains **PRODUCTION_UNQUALIFIED**, the public full collector guard stays active, and T=4/4 GiB remain provisional. No Day 22 work or settings adoption is authorized by this documentation update.
+
+Fresh verification at source/test revision `72afda0bbee207d3baa5f1a20cc8f1223f965b2d`, run sequentially with `uv run --locked --no-sync pytest`:
+
+| Suite arguments | Actual result |
+|---|---|
+| `tests/unit/test_admission_context.py tests/integration/test_admission_local_fencing.py -q` | 115 passed in 160.65s |
+| `tests/integration/test_admission_launchers.py tests/integration/test_admission_crash_ordering.py -q` | 1 failed, 136 passed in 201.26s |
+| `tests/unit/test_admission.py -q` | 56 passed in 8.08s |
+| `tests/integration/test_host_admission.py -q` | 102 passed in 72.89s |
+
+Total: **409 passed, 1 failed, zero skips**. **OUT-OF-SCOPE:** `test_actual_child_wrappers_refuse_invalid_authority[wrong_offer_attempt-application]` failed because the child exited 1 after `BrokenPipeError: [WinError 109] The pipe has been ended` in `wait_for_permit -> _receive -> channel.poll -> PeekNamedPipe`; the test expected exit 0. Full traceback was shown in this session. No fix was attempted and no all-green verification is claimed.
+
+The original strict temporal timestamp assertions were flaky because this Windows monotonic clock has **15.625 ms** resolution: the local `time.get_clock_info('monotonic')` query reported `GetTickCount64()` and `resolution=0.015625`. Commit `72afda0` changed only the two timestamp comparisons from `<` to `<=` in the test, allowing equal clock ticks while retaining strict witness-sequence ordering. This session changed no code or tests. Repetition command: `uv run --locked --no-sync pytest tests/integration/test_admission_launchers.py -q -k independent_records_precede_and_cover_actual_marker_work`; three consecutive runs each reported **2 passed, 46 deselected**, in **3.90s / 2.78s / 2.79s**, with no failures or skips. These are six executions of two cases already included in the suite total.
