@@ -3577,3 +3577,11 @@ Fresh verification at source/test revision `72afda0bbee207d3baa5f1a20cc8f1223f96
 Total: **409 passed, 1 failed, zero skips**. **OUT-OF-SCOPE:** `test_actual_child_wrappers_refuse_invalid_authority[wrong_offer_attempt-application]` failed because the child exited 1 after `BrokenPipeError: [WinError 109] The pipe has been ended` in `wait_for_permit -> _receive -> channel.poll -> PeekNamedPipe`; the test expected exit 0. Full traceback was shown in this session. No fix was attempted and no all-green verification is claimed.
 
 The original strict temporal timestamp assertions were flaky because this Windows monotonic clock has **15.625 ms** resolution: the local `time.get_clock_info('monotonic')` query reported `GetTickCount64()` and `resolution=0.015625`. Commit `72afda0` changed only the two timestamp comparisons from `<` to `<=` in the test, allowing equal clock ticks while retaining strict witness-sequence ordering. This session changed no code or tests. Repetition command: `uv run --locked --no-sync pytest tests/integration/test_admission_launchers.py -q -k independent_records_precede_and_cover_actual_marker_work`; three consecutive runs each reported **2 passed, 46 deselected**, in **3.90s / 2.78s / 2.79s**, with no failures or skips. These are six executions of two cases already included in the suite total.
+
+## Keputusan owner - 2026-11-06
+
+- Day 21 / G3 DIBEKUKAN pada HEAD 4b30eb5 (tag day21-frozen). P1-P2 diterima, R1-R5 closed. G3 tetap BLOCKED, produksi tetap PRODUCTION_UNQUALIFIED, guard collector tetap aktif.
+- Sisa pekerjaan sebelum batch G3 (estimasi GPT 35-71 jam fokus, belum diukur) DITUNDA. P3 (recovery/migrasi) tetap tidak diimplementasikan; state lama yang tertahan tetap blocked.
+- Day 22-28 berjalan dengan T=4 dan RSS 4 GiB provisional, tertulis sebagai default yang belum terukur; tidak ada klaim performa yang bergantung padanya.
+- Ketergantungan Day 22 pada D21 diganti menjadi D13 saja.
+- Tinjau ulang G3 saat UI dasar (Day 22-24: upload, konfigurasi eksperimen, monitoring job) berjalan end-to-end. Saat itu owner memilih jalur penuh atau jalur bukti yang lebih ringan; jalur ringan melonggarkan gate 1 dan harus disetujui owner secara eksplisit.
