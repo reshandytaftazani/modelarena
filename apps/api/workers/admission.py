@@ -959,9 +959,9 @@ def _connection(path: Path, *, readonly: bool = False):
 
 def _receive(channel, deadline: float) -> dict:
     remaining = deadline - time.monotonic()
-    if remaining <= 0 or not channel.poll(remaining):
-        raise Blocked("PERMIT_TIMEOUT")
     try:
+        if remaining <= 0 or not channel.poll(remaining):
+            raise Blocked("PERMIT_TIMEOUT")
         raw = channel.recv_bytes(MAX_FRAME)
         message = json.loads(raw)
         if not isinstance(message, dict) or canonical(message) != raw:
