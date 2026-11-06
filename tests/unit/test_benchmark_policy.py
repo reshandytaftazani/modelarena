@@ -345,7 +345,7 @@ def test_invalid_runtime_samples_are_rejected():
 def test_full_collector_refuses_to_start_without_required_authorization(tmp_path):
     from scripts.benchmark import run_full_benchmark
 
-    with pytest.raises(RuntimeError, match="authorization"):
+    with pytest.raises(RuntimeError, match="ADMISSION_REQUIRED"):
         run_full_benchmark([2, 4, 6], 3, tmp_path, authorized=False)
     assert list(tmp_path.iterdir()) == []
 
