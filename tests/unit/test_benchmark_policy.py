@@ -288,6 +288,19 @@ def test_select_thread_configuration_rejects_noisy_workloads():
     assert "noisy" in result.decision_reason.lower()
 
 
+def test_noisy_reference_thread_keeps_selection_provisional_instead_of_shifting_reference():
+    workload_medians = {
+        2: {"BC-classical": 100.0, "Housing-classical": 200.0, "BC-small-MLP": 50.0},
+        4: {"BC-classical": 99.0, "Housing-classical": 199.0, "BC-small-MLP": 50.0},
+        6: {"BC-classical": 101.0, "Housing-classical": 201.0, "BC-small-MLP": 51.0},
+    }
+    noise_flags = {2: {"BC-classical": True, "Housing-classical": False, "BC-small-MLP": False}}
+    result = select_thread_configuration(workload_medians, eligible_threads=[2, 4, 6], noise_flags=noise_flags)
+    assert result.selected_threads is None
+    assert result.reference_threads == 2
+    assert "noisy" in result.decision_reason.lower()
+
+
 def test_select_memory_budget_preserves_provisional_cap_until_all_prerequisites_met():
     peak_rss = 400 * 1024 * 1024  # ~381 MiB -> formula yields 1.0 GiB
     min_ram = 6 * GIB

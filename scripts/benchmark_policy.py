@@ -567,11 +567,16 @@ def select_thread_configuration(
         )
 
     noisy_threads = {t for t, flags in (noise_flags or {}).items() if any(flags.values())}
+    # The common reference is the smallest *eligible* T, noisy or not; a noisy reference
+    # must never be silently replaced by a larger T (ARCHITECTURE section 10).
+    t_ref = min(eligible_threads)
+    if t_ref in noisy_threads:
+        return ThreadSelectionResult(
+            None, t_ref, {}, {},
+            f"Reference configuration T={t_ref} exhibited noisy measurements (IQR/median > 10%); "
+            "retain provisional settings.",
+        )
     eligible_sorted = sorted(t for t in eligible_threads if t not in noisy_threads)
-    if not eligible_sorted:
-        return ThreadSelectionResult(None, None, {}, {},
-                                     "All eligible configurations have noisy measurements; retain provisional settings.")
-    t_ref = eligible_sorted[0]
     required = {"BC-classical", "Housing-classical", "BC-small-MLP"}
     for t in eligible_sorted:
         medians = workload_medians.get(t, {})
@@ -606,15 +611,7 @@ def select_thread_configuration(
         per_workload_ratios[t] = ratios
         aggregate_geom[t] = math.exp(log_sum / len(workload_keys))
 
-    valid_candidates = [t for t in eligible_sorted if t not in noisy_threads]
-    if not valid_candidates:
-        return ThreadSelectionResult(
-            selected_threads=None,
-            reference_threads=t_ref,
-            aggregate_geometric_means=aggregate_geom,
-            per_workload_ratios=per_workload_ratios,
-            decision_reason="All eligible thread configurations exhibited noisy workload measurements (IQR/median > 10%). Retain provisional settings.",
-        )
+    valid_candidates = eligible_sorted  # t_ref is always present and non-noisy here
 
     best_agg = min(aggregate_geom[t] for t in valid_candidates)
     within_5_percent = [t for t in valid_candidates if aggregate_geom[t] <= 1.05 * best_agg]
@@ -646,10 +643,7 @@ def select_thread_configuration(
             )
             selected = candidate_t
     else:
-        if candidate_t == t_ref and t_ref in noisy_threads:
-            selected = None
-            reason = f"Reference configuration T={t_ref} exhibited noisy measurements."
-        elif noisy_threads:
+        if noisy_threads:
             noisy_str = ", ".join(f"T={t}" for t in sorted(noisy_threads))
             reason = f"Selected smaller T={candidate_t}: within 5% of best eligible aggregate; higher settings ({noisy_str}) were rejected due to noisy measurements."
             selected = candidate_t
