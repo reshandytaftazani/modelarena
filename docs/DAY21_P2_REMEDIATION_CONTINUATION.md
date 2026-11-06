@@ -1,48 +1,47 @@
-# Day 21 P2 remediation — paused continuation
+# Day 21 P2 remediation — continuation
 
-Paused at the user's request on 2026-11-05. Implementation is incomplete and
-**not ready for independent re-review**. Preserve every existing tracked and
+Resumed on 2026-11-06 after the owner's 2026-11-05 pause. Bounded R1–R5 remediation is
+**ready for independent re-review; P2 is not self-accepted**. Preserve every existing tracked and
 untracked change, including the historical independent review. Work and reports
 for this task use English.
 
 ## Current state
 
-- **R1 is open and unsafe:** application and collector driver regressions both
-  fail because a live descendant does not prevent release. The new tests retain
-  and clean up an independently duplicated descendant handle. A Windows job
-  assigned after process start leaves an uncovered startup window; even a job
-  assigned before resume does not automatically include `Win32_Process.Create`
-  processes. The protocol requires unknown descendant disposition to block.
-  See the concrete conflict and proposed decision in the latest VALIDATION entry.
-  No protocol or enforcement-boundary change has been approved.
-- **R2 partial fix:** finalization publication now uses the shared job/lease and
-  coordinated-binding fence inside the same transaction. Five stale reservation,
-  generation, owner and attempt cancellation cases went RED then GREEN. Broader
-  publication and finalization-terminal crash evidence is still required.
-- **R3 partial fix:** terminal checkpoint identity/digest are bound at quiescence
-  and checked before serial advancement and release. Three post-quiescence loss,
-  alteration and invalid-data cases went RED then GREEN. Pre-quiescence loss,
-  missing/incomplete evidence, serial advancement, terminal publication cuts,
-  and preservation across all fault cases need further verification. Review the
-  current implementation and its file-update race assumptions before claiming it
-  satisfies the complete requirement.
-- **R4 partial fix:** routine updates use the existing claim while holding the
-  host gate and retaining local fencing, without creating witness transitions.
-  The repeated-update regression was RED then GREEN. Further host/local stale
-  fencing and binding coverage and the general-contract/heartbeat-exception
-  interpretation need independent review.
-- **R5 partial evidence:** six operation-specific crash cuts pass for claim,
-  finish_job and collector cleanup. Eight wrapper cases pass for changed OFFER
-  attempt, nonce, generation and identity. Two admitted tombstone refusal cases
-  pass. The prepared-input sentinel checks thread environment before decoding
-  without numerical imports. Marker work now performs direct host/local SQLite
-  and witness reads; a focused run reported 6 passed, 1 failed (the known R1
-  supervisor case), 12 deselected. Review this observer for concurrent legitimate
-  checkpoint writes and add robust independent temporal evidence. True integrated
-  replay and finalization-terminal crash cuts remain open. See DAY21_P2_REVIEW.md
-  for the complete required matrix.
+- **R1 CLOSED under the 2026-11-06 bounded owner decision:** two real-driver
+  bootstrap-descendant cases first went RED. The owner authorized enumeration,
+  exact identity and job membership verification/assignment of existing child
+  branches before GO, fail-closed refusal, and one owned-interpreter test; no
+  launch-mechanics changes, within two focused hours. The addition is implemented
+  in the existing R1 files. Those two cases and the other selected R1 cases pass
+  (11 total), including native image/identity and exact job membership before GO
+  through the actual supervisor. Service-mediated creation remains excluded;
+  this is bounded cooperative evidence, not production or arbitrary-lineage
+  qualification. See latest VALIDATION for final suites, diagnostic failures,
+  limitations and hashes; the old table below is historical.
+- **R2 rechecked:** 16 stale-fence cases cover both cancellation and publication
+  entry, preserving local terminal/lease/audit rows on refusal. Historical five
+  RED/GREEN cases remain carried evidence, not a new acceptance claim.
+- **R3 repaired further:** typed terminal identity comparison and a post-binding
+  recheck prevent false QUIESCENT. Fifteen fault cases cover terminal publication,
+  binding and serial advance; two terminal write-failure cases retain evidence,
+  lock and ownership. The approved controlled interval excludes concurrent
+  external writers; this does not enforce against arbitrary same-user mutation.
+- **R4 rechecked:** 15 byte-preserving stale host/owner/generation/attempt/operation
+  cases cover all routine methods, alongside the repeated-update no-growth test.
+  Protocol v1's explicit heartbeat exception qualifies the freeze's general
+  operation-binding language; routine updates reuse the existing finished claim.
+- **R5 added evidence:** seven claim/finish/collector cleanup cuts (including
+  unlink before commit), six pre/post-start finalization terminal cuts, 12 actual
+  driver binding/prior OFFER/GO replay cases, direct pre-GO and work-time durable
+  observations, admitted driver tombstone preservation, prepared-input ordering
+  and first-numerical-import cutoffs. The observer uses the OS mutex adapter for
+  synchronization, but parses SQLite/witness/checkpoint bytes independently and
+  allows legitimate running checkpoint updates. See latest VALIDATION for exact
+  results. Final sequential results are 115 / 137 / 56 / 102 passed, no skips,
+  plus the owned-interpreter proof on the same frozen fingerprint. Independent
+  re-review is next; production qualification and Stage 1/G3 remain blocked.
 
-An earlier frozen sequential suite run, before the most recent test changes,
+Historical evidence before this resume: an earlier frozen sequential suite run
 reported 87 passed; then 73 passed and 2 failed (R1); then 56 passed; then 102
 passed, with no reported skips. A later sequential run was interrupted at the
 user's request during its first suite; it has no final suite result. The parent
@@ -50,13 +49,13 @@ command session ended after Ctrl+C, but independent verification of cleanup of
 any in-flight test-owned child from that interrupted run is not established.
 Do not reuse its temporary authorities or infer successful cleanup from missing
 PIDs. The latest VALIDATION entry records prior commands and observations; the
-hashes below supersede its earlier partial fingerprint.
+current fingerprint is in the latest VALIDATION entry. The table below is historical.
 
-`graphify update .` completed after the most recent code/test changes: 2,311
+Historical graph update: `graphify update .` completed with 2,311
 nodes and 8,026 edges. Community labels and document semantics remain stale.
 `git diff --check` passed with existing LF/CRLF warnings.
 
-Current SHA-256 (not an acceptance fingerprint):
+Historical pre-resume SHA-256 (not an acceptance fingerprint):
 
 | Path | SHA-256 |
 |---|---|
@@ -67,7 +66,7 @@ Current SHA-256 (not an acceptance fingerprint):
 | tests/integration/test_admission_crash_ordering.py | 6FD2B961EDFAD2CC4B14D74E0A14AFA6CFE943E7215F48902672A78195C15FD2 |
 | tests/admission_support.py | EDAB1AAA3E58AC8EB0C195CC4353EDCB625FF96532928B4D6DA7FB724B5F5231 |
 
-## Copy-ready continuation prompt
+## Historical continuation prompt (consumed on 2026-11-06; not current permission)
 
 ```text
 Continue as implementation owner for ModelArena admission P2 remediation R1–R5.

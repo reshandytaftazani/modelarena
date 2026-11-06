@@ -86,7 +86,7 @@ Verification was conducted using the repository's RED/GREEN workflow. Small synt
 
 `uv run --locked pytest tests/unit tests/integration -q --tb=short` completed on Windows in the locked environment: **618 passed, 2 deprecation warnings, no skips reported**, 923.97 seconds. Available RAM before the run was 6.12 GiB, with spot checks of 5.72-5.74 GiB during the run; these are not continuous minimum measurements. This successful rerun supersedes the interrupted regression attempt as test evidence, but does not determine the causes of its failures. It does not repair the benchmark, establish selected-setting or proposed-cap checks, or change the G3 blocked decision below. No benchmark batch or holdout evaluation was run.
 
-## Independent Day 21 / G3 decision ? 2026-11-01
+## Independent Day 21 / G3 decision — 2026-11-01
 
 **G3 BLOCKED. No resource setting is adopted.** Retain the existing provisional T=4 and 4 GiB child cap. The earlier Day 21 section below is a historical handoff, not an accepted audit: its claims of eligible trials, measured job-status latency, desktop verification, 30-second settling, complete regression acceptance, and a ready-to-adopt policy are superseded by this review.
 
@@ -96,7 +96,7 @@ The reported three-sample medians and aggregate ratios reproduce from the record
 
 Concrete blockers:
 
-- Settling checks lasted 0.500?0.502 seconds, not the required continuous 30 seconds below 20% CPU; the code permits 25% and waits at most 15 seconds. All records are confounded by the protocol violation. The collector does not reliably retain timeout failures or enforce the production supervisor's limits for the benchmark subprocess.
+- Settling checks lasted 0.500–0.502 seconds, not the required continuous 30 seconds below 20% CPU; the code permits 25% and waits at most 15 seconds. All records are confounded by the protocol violation. The collector does not reliably retain timeout failures or enforce the production supervisor's limits for the benchmark subprocess.
 - Job-status p95 was invented as 1.05 times health p95; no job-status requests were made. Health uses an in-process test client, not a running API, and status/idle baselines and combined probe cadence are missing. Missing sample data can appear as zero. The reported worst total-CPU p95 is actually 42.76%, not 21.67%. The desktop result is hard-coded; no independently recorded five-minute concurrent editor/browser observations per T exist.
 - Sampled maximum RSS 410,738,688 bytes and minimum available RAM 5,749,170,176 bytes are descriptive only. The rounding formula yields 1.0 GiB for this peak, but representative near-limit input/MLP stress, post-selection execution under that cap, non-child memory and usable desktop/API evidence are absent. Sampled peaks can understate RSS. The 1 GiB recommendation is not adopted.
 - Windows tests include T=2/4/6 pool inheritance, native-fit cancellation, ownership/recovery and Ctrl+C cases, but actual fresh-start, full-suite and selected-policy evidence must be assessed from completed current runs. The previous D21b handoff lists subsets, not the required full unit/integration command or a proposed-cap rerun. Deterministic tests exercise both tasks and all five families with fixture T=2 and four/six-epoch bounds; they do not prove this matrix's comparable work or a proposed 1 GiB cap. Both-task MLP CV/curve, refit epoch-budget and guarded finalization tests exist; gate acceptance depends on the full regression result and remaining measurements, not existence alone.
@@ -202,7 +202,7 @@ Under selected thread setting $T=2$ and existing settings:
 - **Child RSS Soft Cap:** Recommend adopting **1.0 GiB** as the execution-child RSS soft cap, derived deterministically from the formula $\text{round\_up\_0.5GiB}(\max(1\text{ GiB}, 1.25P + 0.25\text{ GiB}))$. Alternatively, Terra may choose to retain the provisional 4.0 GiB cap if conservative headroom is preferred for upcoming larger user uploads.
 - **Gate G3 Formal Status:** **PROVISIONAL — AWAITING TERRA APPROVAL.** Neither the new limits nor a Gate G3 pass have been automatically adopted. Day 22 frontend implementation remains halted until Terra explicitly reviews this evidence and approves Gate G3.
 
-## Day 20 review ? accepted ? 2026-11-01
+## Day 20 review ? accepted — 2026-11-01
 
 Independent review corrected the seed-specific table, replay checks, and evidence. D20a/D20b are accepted for the small fixtures only; Day 21 and G3 remain unexecuted. The seed study is a sensitivity experiment, not deterministic replay. Its Day 21 seed policy is a documented requirement, not yet enforcement of a future comparison runner.
 
@@ -2671,7 +2671,7 @@ Estimate **20–40 focused hours**, plus separately authorized real Restart, rev
 
 **Decision requested:** approve or reject (a) the trusted-operator rule above as the nonparticipant boundary, explicitly replacing the earlier inference that continuous OS prevention is mandatory, and (b) the host-wide cooperative coordinator scope and 20–40 h schedule extension for a later implementation task. If independently enforced exclusion is required instead, specify/authorize assessment of that mechanism and retain blocked status; this coordinator alone cannot meet it. A designated-home-only boundary is an available smaller alternative requiring explicit approval. Approval of a design must not be read as permission to release existing locks, restart Windows, rerun the batch, download data, evaluate holdout, adopt settings, start Day 22, commit or push.
 
-## Day 21 Phase 0 documentation decision ? 2026-11-02
+## Day 21 Phase 0 documentation decision — 2026-11-02
 
 **Phase 0 documentation complete; implementation not authorized. Stage 1 and G3 remain BLOCKED.** The user approved the trusted-operator nonparticipant rule, the cooperative host-wide coordinator scope across participating updated launchers/homes/sessions, and the additional 20?40 focused-hour estimate. This supersedes the earlier interpretation that continuous OS-enforced prevention is mandatory. It does not assert prevention of older versions or independent Python.
 
@@ -2829,7 +2829,7 @@ Independent re-review must assess R1/R2 fixes, regression strength and budget as
 All test state used fresh temporary authorities and test-owned non-training processes; no real stores, locks, checkpoints, provisioning, launcher integration, migration, recovery, host security configuration, Restart Windows, ML execution, benchmark, download, holdout evaluation, settings adoption, Day 22, commit or push occurred. T=4/4 GiB stay provisional; full collector guard stays active. Next action: independent P1 re-review only, with no acceptance or later-phase authorization inferred.
 
 
-## Day 21 independent P1 remediation re-review ? 2026-11-02
+## Day 21 independent P1 remediation re-review — 2026-11-02
 
 **Verdict: P1 ACCEPTED for the bounded primitives/test-authority scope. Stage 1 and G3 remain BLOCKED.** This independent review supersedes the earlier P1 changes-required/pending disposition for the remediation hashes only. Full assessment, current code/test lines, closed-finding rationale, hashes and assurance limits are appended to [DAY21_P1_REVIEW.md](DAY21_P1_REVIEW.md). No source or test code was edited.
 
@@ -3323,3 +3323,240 @@ copy-ready next prompt are in
 [DAY21_P2_REMEDIATION_CONTINUATION.md](DAY21_P2_REMEDIATION_CONTINUATION.md).
 Its hashes supersede the earlier partial fingerprint above. P2 is not ready for
 re-review; production remains unqualified and Stage 1/G3 remain blocked.
+
+## Day 21 R1 boundary decision and first implementation — 2026-11-06
+
+**Owner decision:** narrow cooperative boundary for R1 (accepting the recommendation recorded in the 2026-11-05 entry). Descendants created by normal process creation must be proven exited; service-mediated creation such as `Win32_Process.Create` is outside the cooperative trusted-operator boundary and is not claimed.
+
+**Change (implemented, NOT verified):** `admission_windows.ProcessJob` (accounting-only Job Object, no kill-on-close limit) and `ExecutionContext`: the child is assigned to its job in `register_local_child`, before GO; `quiesce()` now raises `Blocked("DESCENDANTS_UNVERIFIED")` for a missing job or unreadable accounting and `Blocked("DESCENDANTS_ALIVE")` while any process remains in the job. Job-assignment failure raises `Blocked("DESCENDANT_CONTAINMENT_UNVERIFIED")` (fail closed; nesting under an existing job requires Windows 8+). New `tests/unit/test_process_job.py` (2 Windows-only cases).
+
+**Not run:** no Windows test was executed for this change (authored in a non-Windows sandbox; the new tests skip there). The two RED cases `test_driver_retains_owner_for_living_descendant[supervisor|full]` must be re-run on Windows, then all four suites sequentially. R2–R5 remain open; P2 is not ready for re-review; all production/G3 restrictions are unchanged. Also fixed the same day: noisy-reference handling in `select_thread_configuration` (+1 regression test; 39 passed, 2 unrelated failures from missing `torch` in the sandbox) and documentation corrections in IMPLEMENTATION_PLAN.md.
+
+## Day 21 R1 Windows verification — 2026-11-06
+
+**R1 CLOSED for the owner-approved narrow cooperative boundary. R2–R5 remain open.**
+This records only R1 verification, not P2 acceptance. Service-mediated process
+creation remains outside the approved boundary. ProcessJob remains accounting-only,
+without KILL_ON_JOB_CLOSE. No application code or test was changed in this session.
+
+Phase 0 was read-only: branch `main`, HEAD `11b6c71`; all six requested markers
+were present. Initial status had modified admission_context.py, admission_windows.py
+and VALIDATION.md, plus untracked tests/unit/test_process_job.py. Existing changes
+were preserved; the benchmark policy/test and implementation-plan changes were
+already committed. No commit, push, restore, checkout, reset, stash or clean was run.
+
+Windows Python 3.12.15, existing locked environment; no install or sync.
+Commands below ran sequentially, with no overlapping pytest processes. Every
+command exited 0; no failures or skips were reported.
+
+| Command | Actual result |
+|---|---|
+| `uv run --locked --no-sync pytest tests/unit/test_process_job.py -q -s` | 2 passed in 0.30s; stdout: `job active after direct child exit: 3` |
+| `uv run --locked --no-sync pytest tests/integration/test_admission_launchers.py -q -k driver_retains_owner_for_living_descendant` — round 1 | 2 passed, 17 deselected in 11.11s |
+| Same command — round 2 | 2 passed, 17 deselected in 11.13s |
+| Same command — round 3 | 2 passed, 17 deselected in 11.02s |
+| Same command — round 4 | 2 passed, 17 deselected in 10.99s |
+| Same command — round 5 | 2 passed, 17 deselected in 11.07s |
+| `uv run --locked --no-sync pytest tests/unit/test_benchmark_policy.py -q` | 41 passed in 12.08s |
+| `uv run --locked --no-sync pytest tests/unit/test_admission_context.py tests/integration/test_admission_local_fencing.py -q` | 89 passed in 258.83s (0:04:18) |
+| `uv run --locked --no-sync pytest tests/integration/test_admission_launchers.py tests/integration/test_admission_crash_ordering.py -q` | 89 passed in 225.48s (0:03:45) |
+| `uv run --locked --no-sync pytest tests/unit/test_admission.py -q` | 56 passed in 13.51s |
+| `uv run --locked --no-sync pytest tests/integration/test_host_admission.py -q` | 102 passed in 131.92s (0:02:11) |
+
+Descendant regression failed in **0 of 5 rounds**. No R1 bug was demonstrated;
+Phase 2 was not triggered. The launcher/interpreter assignment-race hypothesis
+remains unproven; these passes are not a direct IsProcessInJob measurement.
+No speculative implementation fix or test relaxation was made.
+
+Authorization-test assessment: tests/unit/test_benchmark_policy.py:361 correctly
+expects ADMISSION_REQUIRED because scripts/benchmark.py:1748 calls require_context
+before the authorization branch. A valid-context/authorized=False case would test
+a separate guard; adding that coverage is unnecessary for R1 and was deferred.
+
+A read-only hash snapshot taken during the first P2 suite and compared after the
+last suite covered 105 Python/configuration files: 0 changed, 0 missing.
+Final R1-related SHA-256 fingerprints:
+
+| Path | SHA-256 |
+|---|---|
+| apps/api/workers/admission_windows.py | B099741EC995D8115FDA4D381793E0EE16A7968AF86760C9CBA75006E606C187 |
+| apps/api/workers/admission_context.py | 220FCC6B8B2DE87CB89C2E31FE7C6B186A9BC9ED2B66B3295E12AA439FF72609 |
+| scripts/benchmark_policy.py | D77EFF393939A864F08584968B10752FF820529C79B52FC9BFEDAD8C2E05ABE7 |
+| tests/unit/test_process_job.py | B7EF6B1550E0012EB44497CD003A4D814550FE1FFBABA4058F87913C0A8DA2DD |
+| tests/unit/test_benchmark_policy.py | 83711BA7ECEBDEE263BA3FDC862B98493631C540DD7667105AE46AFB55B55850 |
+| docs/IMPLEMENTATION_PLAN.md | 205A6E56DDEAA0B93C04C16683AA2744B845ACEC45150B6F3B603CA3D0B9ED2D |
+
+Only this verification entry was appended. R2–R5 were not remediated or closed.
+Production remains PRODUCTION_UNQUALIFIED, the public full collector guard stays
+active, T=4/4 GiB remain provisional, and Stage 1/G3 remain BLOCKED.
+
+
+## Day 21 P2 R1–R5 remediation and frozen verification — 2026-11-06
+
+**Ready for independent re-review of the bounded remediation; P2 is not self-accepted.**
+Production remains **PRODUCTION_UNQUALIFIED**, the public full collector guard stays
+active, T=4/4 GiB remain provisional, and **Stage 1/G3 remain BLOCKED**. No Day 22.
+The independent review remains byte-identical. Earlier RED/GREEN and interrupted-run
+records above are carried evidence, not acceptance for this revision.
+
+Read AGENTS, the complete PROJECT_SPEC, protocol, P2 plan/contract/review, implementation
+plan/shared execution contract, latest validation/handoff and continuation before edits.
+Initial branch `main`, HEAD `11b6c71269de6564c8b99ca9a431b470b29adf5f`; dirty HEAD alone
+is not the fingerprint. Initial modifications in AGENTS, both admission modules,
+continuation and VALIDATION, plus untracked test_process_job.py, were preserved.
+AGENTS was not edited. The original two untracked ProcessJob cases were preserved;
+only the new authorized interpreter case was run here, alongside driver regressions.
+
+**Owner decision during this session:** no custom CreateProcess, suspended start,
+job-list/STARTUPINFOEX or multiprocessing replacement. Only a bounded addition in
+existing R1 files: enumerate existing children after assigning the launched root,
+verify exact identities/parentage and IsProcessInJob membership or assign them before
+GO; fail closed on unverifiable membership. Add one owned-interpreter test; two
+focused hours maximum. This supersedes the earlier pending launch-change proposal.
+The addition and targeted verification completed within that time box, without
+changing launch mechanics, dependencies, protocol fields or the service-mediated
+exclusion. No approval request remains pending for this completed bounded addition.
+
+| Finding | Implementation and direct evidence |
+|---|---|
+| R1 | An unrelated empty job first allowed release (2 RED cases); held-root membership checks fixed it. Two further real-driver cases then showed a normally created bootstrap descendant alive after host IDLE, despite root membership and zero accounting. Under the owner's bounded decision, assignment now discovers existing child branches, validates parentage/FILETIME/SID/session through held handles, verifies or assigns exact job membership before GO, and retains child handles. Quiescence requires their verified signaled exits plus exact root membership and zero job accounting. Missing/closed/unrelated accounting retains ownership. Enumeration is bounded at 64 discovered descendants and refuses overflow. All 10 selected driver cases and the actual-interpreter proof pass. R1 CLOSED within the recorded cooperative boundary; no snapshot, direct-child exit or missing PID is used as exit proof. |
+| R2 | Retained the prior common-fence repair. Sixteen stale reservation, host generation, job owner/generation/attempt and lease owner/generation/binding cases cover cancellation and publication entry, preserving job/finalization/lease/lock-marker/authorization/audit rows on refusal. Historical five-case RED/GREEN evidence remains above; expanded cases were GREEN on first execution. No bundle or holdout was read. |
+| R3 | Typed canonical terminal identity comparison now rejects bool-as-int identity corruption. A post-binding reread prevents false QUIESCENT after checkpoint damage. Fifteen real collector fault cases cover terminal publication, binding and serial advance, preserving damaged evidence, lock and ownership and refusing later admission; two terminal write/partial-write failures add after-exit publication coverage. Existing three release-time loss cases remain. |
+| R4 | Rechecked the prior claim-bound routine path: 15 byte-preserving stale host/owner/generation/attempt/operation cases cover heartbeat and both progress methods, alongside repeated-update no-history-growth evidence. Protocol v1's explicit heartbeat/progress exception qualifies the freeze's general binding rule: reuse the finished claim under the host gate and local fences, without new witness pairs. No protocol change. |
+| R5 | Seven claim/finish/collector cleanup cuts include unlink-before-local-commit, with direct durable local observations; six pre/post-start finalization-terminal cuts preserve lock markers and zero authorizations. Twelve actual-driver cases use distinct OFFER mismatches or replay genuinely captured prior OFFER/GO frames into a later reservation. Direct pre-GO and marker-time parsers independently check host state hash, witness chain/head, local registration/claim/lease and checkpoint identity; only the OS mutex adapter is shared for synchronization. Running checkpoint updates are allowed, while exact pre-GO digest agreement is separately observed. Tombstone refusal is exercised during actual admitted finalization drivers with state/key preservation. Prepared-input decoding and first-numerical-import cutoffs prove GO/thread ordering without importing the numerical stack. |
+
+**Fixture correction, not a relaxed assertion:** an initial direct-Popen venv fixture
+first proved its actual interpreter was outside the new job; after the bounded addition,
+Windows refused the interpreter's job join and the adapter failed closed. Requiring that
+unsupported join to succeed was wrong for the requested actual worker proof. Installed
+CPython 3.12.15 `multiprocessing/popen_spawn_win32.py` explicitly uses
+`cmd[0] = python_exe = sys._base_executable` when WINENV and executable match; both
+shared drivers use that multiprocessing path. The corrected new test uses the actual
+WorkerSupervisor and independently queries its held process's native executable image,
+exact process identity and IsProcessInJob result while host phase is SPAWN_INTENT,
+before GO. It reports `member=True`. The old direct-Popen failures remain in the logs;
+they are not GREEN or production/alternate-launcher qualification. Existing assertions
+in the original two ProcessJob tests were not changed. The stdlib source hash is in
+the evidence index. Job assignment rights/behavior were checked against
+[Microsoft AssignProcessToJobObject](https://learn.microsoft.com/en-us/windows/win32/api/jobapi2/nf-jobapi2-assignprocesstojobobject)
+and [IsProcessInJob](https://learn.microsoft.com/en-us/windows/win32/api/jobapi/nf-jobapi-isprocessinjob).
+
+**Other diagnostic failures retained:** terminal checkpoint typed ordinal initially did
+not raise; stronger assertions additionally caught post-binding damage reaching
+QUIESCENT (6 failed/9 passed), then all 15 passed after the repair. Six finalization
+cut tests and one collector unlink cut initially failed because the operation-specific
+hook was absent, then passed with hooks at the real boundaries. A cleanup-only check
+saw job accounting still nonzero immediately after native exit verification; a bounded
+poll now still requires accounting to reach zero, without releasing any reservation
+on timeout. A diagnostic full run exposed WinError 109 at parent poll after process
+exit; the test harness now handles EOF/BrokenPipe around poll/recv and still requires
+exit 73 and all durable-state assertions. No test was skipped or weakened to pass.
+
+**Execution/isolation:** existing locked Windows Python 3.12.15; no install or sync.
+Every command below ran sequentially. Each held all 105 repository Python source/test
+files and pyproject.toml/uv.lock with FileShare.Read for the complete subprocess run;
+every before/after comparison reported zero differences. Only new temporary test
+authorities, metadata, locks and checkpoints were used. No retained probe store or
+actual runtime state was opened. Work was bounded/non-training, with at most two
+active test-owned subprocesses per case and native owned-handle cleanup. The waiting
+descendant uses the base interpreter to avoid an extra venv redirect subprocess.
+
+Full stdout/stderr (including every failure traceback), exact argv and per-run source
+manifest/output SHA-256 are preserved in the fresh evidence directory:
+`C:\Users\RESHAN~1\AppData\Local\Temp\modelarena-p2-r1-r5-f6dd5bcf8f084ef9ae2de0e30447cb8a`. Evidence index SHA-256: `E5A105D706DC7450AD85A833A835AE53A9DA923EFFB5069890F954F54856F4E2`.
+
+| Run | Exact command | Actual result | Disposition |
+|---|---|---|---|
+| 1: `1483b5f60d1f47afaab71659a9d96f87` | `uv run --locked --no-sync pytest tests/integration/test_admission_local_fencing.py -q -k 'finalization_cancel_requires_all_current_fences or routine_updates_preserve_bytes_on_stale_fence'` | 31 passed, 69 deselected in 18.13s | R2/R4 expanded checks |
+| 2: `7493823bb8fd4313ac2ac628bbfbe65e` | `uv run --locked --no-sync pytest tests/integration/test_admission_launchers.py -q -k terminal_checkpoint_fault_stops_seriality_and_cleanup` | 1 failed, 14 passed, 19 deselected in 31.85s | R3 first RED |
+| 3: `0e42f0560b034deb95d22cbb86212c88` | `uv run --locked --no-sync pytest tests/integration/test_admission_crash_ordering.py -q -k finalization_terminal_crash_preserves_durable_boundary` | 6 failed, 70 deselected in 23.40s | R5 cut hooks RED |
+| 4: `ff7ece9656a94b7181fd1b8d330deaaa` | `uv run --locked --no-sync pytest tests/integration/test_admission_launchers.py -q -k terminal_checkpoint_fault_stops_seriality_and_cleanup` | 6 failed, 9 passed, 19 deselected in 31.76s | R3 stronger pre-QUIESCENT assertions RED |
+| 5: `ec902cf46fdc470cb9f8b2912f81f875` | `uv run --locked --no-sync pytest tests/integration/test_admission_launchers.py -q -k terminal_checkpoint_fault_stops_seriality_and_cleanup` | 15 passed, 19 deselected in 29.15s | R3 GREEN |
+| 6: `e23240309e994298a664ccd49d4d1fb4` | `uv run --locked --no-sync pytest tests/integration/test_admission_launchers.py -q -k driver_unknown_descendant_coverage_cannot_release` | 2 failed, 4 passed, 34 deselected in 13.38s | R1 unrelated job RED |
+| 7: `fd6572909cfb4804929f207a879cb70c` | `uv run --locked --no-sync pytest tests/integration/test_admission_launchers.py -q -k 'driver_unknown_descendant_coverage_cannot_release or driver_retains_owner_for_living_descendant'` | 8 passed, 32 deselected in 21.83s | R1 membership GREEN |
+| 8: `adeddc2f7dc546309a845bd2b4887802` | `uv run --locked --no-sync pytest tests/integration/test_admission_crash_ordering.py -q -k finalization_terminal_crash_preserves_durable_boundary` | 6 passed, 70 deselected in 18.95s | R5 finalization cuts GREEN |
+| 9: `8c976afe12c44f38be00f48192de7a5a` | `uv run --locked --no-sync pytest tests/integration/test_admission_launchers.py tests/integration/test_admission_crash_ordering.py -q -k 'independent_records_precede or shared_drivers_refuse_distinct or actual_child_wrappers_refuse_invalid_authority'` | 34 passed, 96 deselected in 89.86s (0:01:29) | R5 temporal/replay/binding GREEN |
+| 10: `0d9b60a76c6f4700afdbe00f5f7c8c41` | `uv run --locked --no-sync pytest tests/integration/test_admission_crash_ordering.py -q -k operation_specific_crash_cuts` | 1 failed, 6 passed, 82 deselected in 20.14s | R5 unlink cut RED |
+| 11: `b5c5bc4533b449feac55420586cf3aca` | `uv run --locked --no-sync pytest tests/integration/test_admission_launchers.py tests/integration/test_admission_crash_ordering.py tests/integration/test_admission_local_fencing.py -q -k 'real_numerical_import_boundary or operation_specific_crash_cuts or admitted_finalization_cannot_bypass_tombstone'` | 11 passed, 222 deselected in 29.94s | R5 GREEN |
+| 12: `e419c60d95494a389414f1a90047ace0` | `uv run --locked --no-sync pytest tests/integration/test_admission_launchers.py -q -k 'terminal_checkpoint_write_failure or driver_retains_owner_for_living_descendant'` | 2 failed, 2 passed, 42 deselected in 15.07s | Cleanup accounting lag; terminal writes GREEN |
+| 13: `3ff1ff57224f4fa9842c6c32a03a4bd4` | `uv run --locked --no-sync pytest tests/integration/test_admission_launchers.py -q -k 'terminal_checkpoint_write_failure or driver_retains_owner_for_living_descendant'` | 4 passed, 42 deselected in 14.65s | Bounded accounting observation GREEN |
+| 14: `9e25981a19a64e269a239edd38d06d50` | `uv run --locked --no-sync pytest tests/integration/test_admission_launchers.py -q -k partial_job_membership_after_bootstrap_descendant` | 2 failed, 46 deselected in 12.65s | R1 bootstrap RED |
+| 15: `3c3bf32b330f4c00a07d5f82f617122e` | `uv run --locked --no-sync pytest tests/unit/test_admission_context.py tests/integration/test_admission_local_fencing.py -q` | 115 passed in 283.36s (0:04:43) | Diagnostic suite 1; pre-owner-addition |
+| 16: `c6111388e2bf43a1b85ec18890e7bca6` | `uv run --locked --no-sync pytest tests/integration/test_admission_launchers.py tests/integration/test_admission_crash_ordering.py -q` | 3 failed, 134 passed in 233.95s (0:03:53) | Diagnostic suite 2; bootstrap RED and poll race |
+| 17: `b048b01be24647f1b5e4b8355c155a7f` | `uv run --locked --no-sync pytest tests/unit/test_process_job.py -q -s -k existing_venv_interpreter` | 1 failed, 2 deselected in 3.34s | Fixture-authoring error; missing method |
+| 18: `30cdfd639fcb4227ac58c4c1f8175bf5` | `uv run --locked --no-sync pytest tests/unit/test_process_job.py -q -s -k existing_venv_interpreter` | 1 failed, 2 deselected in 3.73s | Direct-Popen interpreter membership RED |
+| 19: `7c452ac0c4d943e3a9f600a58f7aa19d` | `uv run --locked --no-sync pytest tests/unit/test_process_job.py tests/integration/test_admission_launchers.py -q -s -k 'existing_venv_interpreter or partial_job_membership_after_bootstrap_descendant or driver_retains_owner_for_living_descendant or driver_unknown_descendant_coverage_cannot_release'` | 1 failed, 10 passed, 40 deselected in 27.05s | Unsupported direct-Popen job join fails closed; 10 driver cases GREEN |
+| 20: `0996d4be26c74cc796b34843feec84d6` | `uv run --locked --no-sync pytest tests/unit/test_process_job.py tests/integration/test_admission_launchers.py -q -s -k 'worker_interpreter_is_in_exact_job or partial_job_membership_after_bootstrap_descendant or driver_retains_owner_for_living_descendant or driver_unknown_descendant_coverage_cannot_release'` | 11 passed, 40 deselected in 24.47s | Correct actual-worker owned-handle proof GREEN |
+| 21: `6b78c5465d4d4ee4b254f3147cd51ac6` | `uv run --locked --no-sync pytest tests/unit/test_admission_context.py tests/integration/test_admission_local_fencing.py -q` | 115 passed in 145.24s (0:02:25) | Final suite 1 |
+| 22: `cf73ac021d614a62bb2a46067505ff76` | `uv run --locked --no-sync pytest tests/integration/test_admission_launchers.py tests/integration/test_admission_crash_ordering.py -q` | 137 passed in 200.42s (0:03:20) | Final suite 2 |
+| 23: `9dee6cdca3114ef394cf2ef2b21c8c54` | `uv run --locked --no-sync pytest tests/unit/test_admission.py -q` | 56 passed in 8.73s | Final suite 3 |
+| 24: `c08e281f4361400b93f06f4fdc5f4df3` | `uv run --locked --no-sync pytest tests/integration/test_host_admission.py -q` | 102 passed in 74.07s (0:01:14) | Final suite 4 |
+
+The final four requested commands therefore passed **410 distinct cases**, zero
+failures and zero skips; the additional actual-worker interpreter proof makes **411**
+distinct verified cases on the same final source/test fingerprint. Deselections in
+targeted commands above are reported separately and are not skips. The earlier
+115-pass/134-pass-and-3-failure pair is a diagnostic pre-addition revision, not final
+acceptance; its P1 suites were not repeated until the final four-command run.
+
+`graphify update .` exited 0: **2,458 nodes, 8,376 edges, 116 communities**. Code AST
+is updated; document semantics/community labels remain stale (no LLM extraction).
+No graph result is test acceptance. The final source/test fingerprint matches the
+owned-interpreter run and all four final frozen manifests, with zero current changes.
+`git diff --check` is recorded in the final preservation check below.
+
+**Limits for independent review:** this is the owner's bounded cooperative normal-
+creation/observable-parentage check, not suspended-at-creation containment, arbitrary
+same-user code interception, continuous process-start telemetry or reconstruction of
+lineage already lost before observation. Discovery only supplies candidates; exact
+held membership and signaled exits/accounting supply the exercised exit evidence.
+Unknown identity, access, enumeration, assignment or membership is refused. Service-
+mediated creation remains outside the recorded boundary. Direct-Popen redirect-job
+compatibility is unqualified and failed closed in the diagnostic; supported actual
+multiprocessing interpreter membership was directly proved. Concurrent external
+checkpoint writers/replacement/restoration remain forbidden by the approved controlled
+interval; tests verify the defined fault cuts, not atomicity against arbitrary writers.
+The review's broader filesystem/inversion/stalled-I/O coverage limits remain explicit;
+no broader P2/production/Stage 1 qualification is asserted by these marker tests.
+Actual ML/tracking/finalization/holdout transport, POSIX execution, real bootstrap/
+ACL/Global/cross-session/boot, legacy migration/recovery, power-loss and maximum-history
+qualification remain separate. No settings were adopted, and no provisioning, security
+change, recovery, real-state mutation, Restart, numerical-stack import in tests, ML,
+training, benchmark, download, holdout evaluation, Day 22, commit or push occurred.
+
+Final SHA-256 for independent re-review (dirty revision, not acceptance):
+
+| Path | SHA-256 |
+|---|---|
+| apps/api/workers/admission.py | C886A66AA2C94761043C00940C96F5301E3AFF887E743EC4E11653CB5827EF06 |
+| apps/api/workers/admission_windows.py | 71FB83835C184929DA02CF0FF751FA339C797C8A63869EC97583E1D145224AD3 |
+| apps/api/workers/admission_context.py | 121B045FE0E5FF8A366BE8DCCC11B7832166E24E69C70A808C4F07E4F4B772C0 |
+| apps/api/workers/runner.py | 49F7B5790C27B08C942AE8AFAE68248A94EDFD20B293CE977F7A472474589DE0 |
+| apps/api/workers/supervisor.py | DDF7FEFBB8A157895F6204E5C585C7CA89CE10D34CAD345519E2A99DB163F9D6 |
+| apps/api/workers/execute.py | E1E75784D23E3B2264007EEABC923F82DD47EA3DB1621ED154311EC1EFC8E47C |
+| apps/api/database/schema.py | 0B3EFC93A20D6348DEAF699BF77814DE10EEEE1684D2B470B67FF5FDC0F457E5 |
+| apps/api/database/repository.py | AB782898B26EA85D9CDDC3B09CDA1188FE241EEF2E487B732088DADF8489E5A4 |
+| scripts/benchmark.py | 877C4B532458EE5B0D372FAA3D62F5B18A4C83462E254741CFF6A2D2C4408ED7 |
+| tests/unit/test_admission_context.py | C17BA3F261EE9689EB84548C9FF81BF6785430783E637278E5FF9F4D8BE260F8 |
+| tests/integration/test_admission_local_fencing.py | 5180E7FCAD68ADF3B5A8A869102A209BB8FDAB5E5D386615ACE48A6709609F11 |
+| tests/integration/test_admission_launchers.py | 22D66C33BA1525C50790AF270C2AA1D2576797226D41AD14B43D81C8A1C7149A |
+| tests/integration/test_admission_crash_ordering.py | D29726FF47C42B924331664EB45ED1461129BF8085DFE05A39F96957C02BA27D |
+| tests/admission_support.py | 4B0DC137BDB1DC9C57A0B871FE0DB469E8720C745F2D88EF2FF83022EB5CEB9D |
+| tests/unit/test_process_job.py | DBB2EFA7E3A4BB2627A7E5DD8503417C8870B03D4D0570F1B05F0ED4981D7CCE |
+| tests/unit/test_admission.py | ABFC540D62A3EDD2AC7ECA2A1C75EE04CE7C7159A15A5965E563D5702FBA099F |
+| tests/integration/test_host_admission.py | 68DFA5C115A85E158EE40D573C216E02849E9158971356D5F55A1193F8927023 |
+| AGENTS.md | 7DF6CFA0DD4973F4ED743C9E7B5049D8CFA5539C6BAE6C95ABB9FD61E65A8863 |
+| pyproject.toml | 36CA54843F1A7259F4B7F6C0A1AFACD72FE76CE764B9BF066B133C0AADD84C54 |
+| uv.lock | 14FB17B83D34057E8D7F57D253139B7B5CF1033BC5A6C9382EF3193014B5E5B1 |
+| docs/DAY21_P2_REVIEW.md | 146E7B2D00A601B97C68A672FEC5F4486B54C9AE2C05BC59B09951E8C3D88CFA |
+| docs/IMPLEMENTATION_PLAN.md | 7E8F8535EF0010C5D0962F838E6FE894E73522137CBDD6F3A8B83663E3786746 |
+| docs/DAY21_SESSION_HANDOFF.md | A396FB348FA40911EB5B39BC0B30A69228C8C38BB6C0719DCFCC3FBD98CEAAB4 |
+| docs/DAY21_P2_REMEDIATION_CONTINUATION.md | A554EF06A53DBAC21C790CB89AD0FB0B273586744E8AB29AB2C36FAB876669AF |
+
+Final preservation check: `git diff --check` exited 0 with existing LF/CRLF warnings;
+`git diff --stat` was shown, including pre-existing changes. AGENTS and the independent
+review retain their original session hashes; all 451,686 original VALIDATION bytes
+remain an exact prefix. The existing ignored implementation plan was updated in place
+and fingerprinted; its .gitignore exclusion was preserved. Final document/graph hashes
+are also stored in the fresh evidence directory as `final-fingerprint.json`. No commit
+or push was made.

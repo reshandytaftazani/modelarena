@@ -1,24 +1,36 @@
-## P2 remediation in progress — 2026-11-05
+## P2 remediation status — 2026-11-06
 
-**Paused at user request.** Resume from the current state and copy-ready prompt
+**Bounded R1 decision implemented.** Current status and retained historical context are
 in [DAY21_P2_REMEDIATION_CONTINUATION.md](DAY21_P2_REMEDIATION_CONTINUATION.md).
-Its fingerprint and later evidence supersede earlier partial details below.
+Use the latest VALIDATION fingerprint; older tables and continuation prompts are historical.
 
-**Not ready for re-review.** The latest VALIDATION entry records the exact
-partial changes, RED/GREEN observations, diagnostic suite results, current hashes,
-and the unresolved descendant coverage conflict. R1 remains unsafe: the two
-new application/collector descendant regressions fail. R2 has a local
-finalization-fence fix and five passing stale-binding cases; R3 has terminal
-checkpoint binding and three post-quiescence damage cases; R4 has a claim-bound
-routine path and one repeated-update case. These are partial, not independently
-accepted. R5 has six operation-specific crash cuts and an improved thread
-sentinel, but the remaining review matrix is still open. Do not weaken existing
-tests or treat the current diagnostic suite run as final verification.
+**Ready for independent re-review; P2 not self-accepted.** Two application/
+collector bootstrap-descendant RED cases overturned the earlier completeness
+claim. The owner then authorized only enumeration and exact identity/membership
+verification/assignment of existing child branches before GO, with fail-closed
+refusal and an owned-interpreter test; launch changes are prohibited and the
+service-mediated exclusion is unchanged. That bounded addition is implemented
+in the existing R1 files. All 11 selected R1 cases pass, including both prior
+RED cases and a native image/handle/membership check before GO through the real
+supervisor. R1 is CLOSED within that recorded owner boundary, pending P2 review.
 
-Continue with fail-closed descendant coverage and the explicit protocol boundary
-decision in VALIDATION, complete the R3/R4/R5 missing cases, then freeze the
-final source/test revision and rerun all four approved suites sequentially.
-Refresh hashes, code graph and documentation afterward. Production remains
+R2/R4 have expanded stale-fence and byte-preservation evidence; R3 now rejects
+typed checkpoint identity corruption and rechecks evidence after binding before
+QUIESCENT. R5 adds finalization-terminal and unlink/commit cuts, genuine prior
+OFFER/GO replay through shared drivers, direct temporal host/local/witness reads,
+admitted tombstone preservation, and first-numerical-import cutoffs. The latest
+VALIDATION entry records exact results/failures and final hashes. Historical
+passes are carried evidence only; P2 is not self-accepted.
+
+Final sequential results: **115 / 137 / 56 / 102 passed**, no skips; the additional
+owned-interpreter proof passed on the same 105-file source/test/config fingerprint.
+Every final freeze reported zero file differences. Exact commands, diagnostic
+failures, corrected-fixture proof, limitations, graph result and final hashes are
+in the latest VALIDATION entry. The independent review report is unchanged.
+
+Preserve the bootstrap regressions. No custom CreateProcess, suspended start,
+job-list/STARTUPINFOEX or multiprocessing replacement is authorized. The next
+action is independent re-review of this frozen fingerprint. Production remains
 PRODUCTION_UNQUALIFIED; the full collector guard stays active, T=4/4 GiB remain
 provisional, and Stage 1/G3 remain BLOCKED. No real runtime state, provisioning,
 migration, recovery, host changes, ML work, Day 22, commit or push is authorized.
