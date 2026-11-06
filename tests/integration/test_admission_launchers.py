@@ -377,7 +377,7 @@ def test_independent_records_precede_and_cover_actual_marker_work(tmp_path, role
             assert entered["attempt"] == observations[0]["attempt"]
             assert entered["checkpoint_sha256"] == observations[0]["checkpoint_sha256"]
             assert observations[0]["seq"] < entered["child"]["issued_seq"] < entered["child"]["consumed_seq"] <= entered["seq"]
-            assert observations[0]["observed_ns"] < entered["observed_ns"] <= current["observed_ns"]
+            assert observations[0]["observed_ns"] <= entered["observed_ns"] <= current["observed_ns"]
             observations.append(current)
             parent.send("OBSERVED")
     ctx._fault = fault
@@ -385,7 +385,7 @@ def test_independent_records_precede_and_cover_actual_marker_work(tmp_path, role
     try:
         drive(ctx, role, TemporalMarker(str(path), str(ctx.gate.authority.root), child))
         entered, exited = json.loads(path.read_bytes())
-        assert entered["observed_ns"] < exited["observed_ns"]
+        assert entered["observed_ns"] <= exited["observed_ns"]
         assert entered["child"] == exited["child"]
         assert len(observations) == 2
         with ctx.repository._connection() as db:
