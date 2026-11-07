@@ -197,7 +197,6 @@ def test_driver_unknown_descendant_coverage_cannot_release(tmp_path, role, cover
 
 
 @pytest.mark.parametrize("module,arguments", [
-    ("apps.api.workers.runner", ["--once"]),
     ("scripts.benchmark", ["--stage", "initial"]),
     ("scripts.benchmark", ["--stage", "seeds"]),
     ("scripts.benchmark", ["--stage", "full", "--authorized-full-batch"]),
@@ -235,12 +234,20 @@ def test_naked_programmatic_boundaries_refuse(tmp_path):
         WorkerSupervisor(ctx.repository).run_once()
     for call in (lambda: b.run_initial_probe(None, tmp_path), lambda: b.run_seed_study(None, tmp_path),
                  lambda: b.run_full_benchmark([4], 1, tmp_path), lambda: b.run_worker(argparse.Namespace()),
-                 lambda: child_main("job", "attempt", {}, "probe", {}, None)):
+                 lambda: child_main("job", "attempt", {}, "probe", {}, None, admission_channel=object())):
         with pytest.raises(Blocked):
             call()
     assert ctx.gate.inspect_authority().phase is Phase.RESERVED
     ctx.release()
     no_ml()
+
+
+@pytest.mark.parametrize("method", ["reserve_collector", "release_collector"])
+def test_collector_mutations_require_context(tmp_path, method):
+    from apps.api.database.repository import JobRepository
+    repo = JobRepository(tmp_path / "metadata.sqlite3")
+    with pytest.raises(Blocked, match="^ADMISSION_REQUIRED$"):
+        getattr(repo, method)(tmp_path / "benchmarks" / "full.lock", "owner", os.getpid(), 1.0)
 
 
 @pytest.mark.parametrize("role", ["initial", "seeds"])

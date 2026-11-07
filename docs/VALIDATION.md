@@ -3585,3 +3585,73 @@ The original strict temporal timestamp assertions were flaky because this Window
 - Day 22-28 berjalan dengan T=4 dan RSS 4 GiB provisional, tertulis sebagai default yang belum terukur; tidak ada klaim performa yang bergantung padanya.
 - Ketergantungan Day 22 pada D21 diganti menjadi D13 saja.
 - Tinjau ulang G3 saat UI dasar (Day 22-24: upload, konfigurasi eksperimen, monitoring job) berjalan end-to-end. Saat itu owner memilih jalur penuh atau jalur bukti yang lebih ringan; jalur ringan melonggarkan gate 1 dan harus disetujui owner secara eksplisit.
+
+## W2 — 2026-11-07
+
+Owner approved the W1 table and synthetic same-database collector fixture. W2 is **blocked, review pending**. The application path was decoupled; collector admission remains required. Before any G3 collector batch while application jobs exist, re-couple application jobs to admission or prove them idle under a written procedure.
+
+`uv run --locked --no-sync pytest tests/integration/test_local_runtime.py -q`: 1 failed, 8 passed, 1 warning in 52.07s. The queued real fixture job failed with `resource_pressure`; its audit recorded minimum available RAM 3,081,564,160 bytes, below the 4 GiB reserve. `tests/integration/test_admission_launchers.py -q`: 49 passed in 60.42s. The two specified collector fixture tests: 2 passed in 5.81s. All three ran while the owner's full-suite baseline was active, discovered afterward; results require sequential reruns. The first P2 suite was interrupted for that reason and produced no final result. Other P2 suites, the post-change full baseline, flaky repetitions, graph update and independent review were not run. The concurrent baseline may also have observed changing code; its validity requires owner assessment.
+
+Sequential rerun after owner stopped the baseline: `test_local_runtime.py` 9 passed; real worker repeated 5 times, 1 passed each; `test_admission_launchers.py` 49 passed; `test_worker_spawn.py` 2 failed, 17 passed (old collector CLI expectations). P2 suites in order: 115 passed; 1 failed, 137 passed (`test_actual_child_wrappers_refuse_invalid_authority[missing-application]`, missing application channel reached the marker body); 56 passed; 102 passed. The full baseline was not run because earlier checks failed. `graphify update .` refreshed the code graph; document semantics were not refreshed. No code was changed in this verification. W2 remains blocked.
+
+Owner baseline comparison: in a separate `day21-frozen` (`4b30eb5`) worktree with imports verified within that worktree, `test_worker_spawn.py` had 15 failures and 1 pass before the owner stopped the hung run after 27 minutes. Both `test_running_supervisor_blocks_full_collector` (`'queued' == 'running'`) and `test_collector_admission_blocks_supervisor_through_real_cli` (`entered.wait(15)`) failed there; the W2 run had 2 failures and 17 passes. The owner classified these two as pre-existing production-authority/G3-1 dependencies, not W2 regressions. The interrupted 15/16 observation is not a completed suite result.
+
+Follow-up: the owner-approved `work_body` condition was already present when inspected. The prior W2 run showed `missing-application` failing; its focused rerun passed (1 in 1.21s). `test_admission_crash_ordering.py` passed twice (89 each); `test_admission_launchers.py` passed twice (49 each); `test_local_runtime.py` passed 9. The four P2 suites passed sequentially: 115, 138, 56 and 102. One full `tests/unit tests/integration` baseline finished with 227 failed, 896 passed, 2 warnings in 1322.06s; minimum sampled available RAM was 5,150,388,224 bytes (1,323 samples). Full raw output is in `%TEMP%\modelarena-w2-baseline-20261107-actual.log`. Failures include shared-process `no_ml` assertions and benchmark admission expectations; not all 227 have been independently classified. W2 remains blocked pending baseline triage and review.
+
+## Daftar kegagalan yang diketahui — 2026-11-08
+
+Owner menyetujui protokol dua jalur. Jalur 1 (empat invocation, termasuk `test_process_job.py` dalam invocation pertama) menghasilkan 118/138/56/102 passed; minimum tersampling masing-masing 4,293,697,536 / 5,906,903,040 / 6,698,700,800 / 6,681,481,216 bytes. Jalur 2 mengabaikan enam file yang bergantung pada `no_ml` dan menghasilkan 33 failed, 778 passed, 2 warnings; minimum 5,804,945,408 bytes. Jalur 1 invocation pertama turun sedikit di bawah 4 GiB. Raw log: `%TEMP%\modelarena-two-path-20261108-{p1,p2,p3,p4,main}.log`.
+
+**Kelompok B — 31 kasus benchmark.** Seluruh nama berikut juga gagal pada cache baseline W2 2026-11-07 (`%TEMP%\modelarena-w2-baseline-20261107-actual.log`). `git diff --name-only day21-frozen -- scripts/benchmark.py tests/unit/test_benchmark.py apps/api/workers/admission_context.py apps/api/workers/admission.py` kosong; ini bukti source sama dengan tag, bukan bukti run setiap kasus pada tag. Klasifikasi: konflik ekspektasi tes/fixture lama dengan admission fail-closed yang dibekukan. Penanganan diusulkan: G3-1/G3-2 untuk otoritas collector, G3-3 untuk regresi terjaga, dan G3-5/G3-6 untuk bukti/guard collector sebagaimana relevan; jika Abandon dipilih, tulis ulang tes sesuai boundary yang disetujui. Tidak ada gate yang dilonggarkan.
+
+Penyebab: Konteks admission collector tidak diberikan; gate menolak sebelum perilaku lama tercapai (`ADMISSION_REQUIRED`).
+
+- `tests/unit/test_benchmark.py::test_initial_probe_uses_only_training_rows_and_no_holdout_metrics`
+- `tests/unit/test_benchmark.py::test_seed_study_produces_valid_report_and_preserves_holdout_isolation`
+- `tests/unit/test_benchmark.py::test_full_benchmark_requires_authorization_for_long_batch`
+- `tests/unit/test_benchmark.py::test_authorized_batch_remains_blocked_until_collector_evidence_is_safe`
+- `tests/unit/test_benchmark.py::test_handshake_records_child_before_permit`
+- `tests/unit/test_benchmark.py::test_handshake_checkpoint_failure_reaps_waiting_child`
+- `tests/unit/test_benchmark.py::test_handshake_rejects_wrong_lock_owner_before_spawning`
+- `tests/unit/test_benchmark.py::test_parent_death_before_permit_never_starts_work[False]`
+- `tests/unit/test_benchmark.py::test_parent_death_before_permit_never_starts_work[True]`
+- `tests/unit/test_benchmark.py::test_benchmark_checkpoint_persistence_and_serialization`
+- `tests/unit/test_benchmark.py::test_collector_monitor_marks_probe_shutdown_timeout`
+- `tests/unit/test_benchmark.py::test_collector_monitor_sampler_failure_reaps_child`
+- `tests/unit/test_benchmark.py::test_sampler_failure_stops_active_child_and_preserves_checkpoint`
+- `tests/unit/test_benchmark.py::test_save_benchmark_checkpoint_uses_fsync`
+- `tests/unit/test_benchmark.py::test_active_trial_checkpoint_survives_abrupt_parent_death`
+- `tests/unit/test_benchmark.py::test_monitor_trial_process_stops_and_reaps_timeout_or_breach[False]`
+- `tests/unit/test_benchmark.py::test_monitor_trial_process_stops_and_reaps_timeout_or_breach[True]`
+- `tests/unit/test_benchmark.py::test_monitor_trial_process_reaps_successful_child`
+- `tests/unit/test_benchmark.py::test_monitor_interrupt_reaps_child_and_checkpoints_cancelled`
+
+Penyebab: Worker benchmark lama tidak memiliki private admission channel (`PRIVATE_CHANNEL_REQUIRED`).
+
+- `tests/unit/test_benchmark.py::test_worker_outputs_provenance_and_effective_pools`
+- `tests/unit/test_benchmark.py::test_classical_worker_actual_evidence_rejects_single_fold_mutation[BC-classical]`
+- `tests/unit/test_benchmark.py::test_classical_worker_actual_evidence_rejects_single_fold_mutation[Housing-classical]`
+- `tests/unit/test_benchmark.py::test_handshake_child_requires_permit_before_work`
+
+Penyebab: CLI collector tidak mencapai perilaku lama karena preflight produksi (`PRODUCTION_UNQUALIFIED`).
+
+- `tests/unit/test_benchmark.py::test_full_cli_keeps_lock_when_collector_raises`
+- `tests/unit/test_benchmark.py::test_full_cli_guard_rejection_does_not_leave_lock`
+- `tests/unit/test_benchmark.py::test_full_cli_setup_failure_does_not_leave_lock`
+- `tests/unit/test_benchmark.py::test_restart_refuses_existing_lock_without_guessing_child_state[live]`
+- `tests/unit/test_benchmark.py::test_restart_refuses_existing_lock_without_guessing_child_state[identity_changed]`
+- `tests/unit/test_benchmark.py::test_restart_refuses_existing_lock_without_guessing_child_state[access_denied]`
+- `tests/unit/test_benchmark.py::test_restart_refuses_existing_lock_without_guessing_child_state[unknown_descendants]`
+
+Penyebab: Marker tidak muncul; subprocess memakai CLI collector tetapi stderr disembunyikan, sehingga preflight sebagai penyebab langsung masih inferensi.
+
+- `tests/unit/test_benchmark.py::test_parent_death_after_permit_blocks_concurrent_restarts`
+
+**Kelompok B — dua kasus worker.** Owner memverifikasi keduanya gagal pada `day21-frozen` di worktree terpisah (15 gagal/1 lulus saat dihentikan); W2 sebelumnya 2 gagal/17 lulus. Penanganan diusulkan G3-1/G3-2 dan regresi G3-3; jika Abandon dipilih, tulis ulang tes sesuai boundary collector yang disetujui.
+
+- `tests/integration/test_worker_spawn.py::test_running_supervisor_blocks_full_collector` — W2: preflight melempar `PRODUCTION_UNQUALIFIED` sebelum `SystemExit` yang diharapkan; tag: job masih `queued`.
+- `tests/integration/test_worker_spawn.py::test_collector_admission_blocks_supervisor_through_real_cli` — callback tidak tercapai (`entered.wait(15)` false) pada tag maupun W2; preflight adalah inferensi dari alur, exception future tidak dicetak.
+
+**Kelompok C:** tidak ada kegagalan Jalur 2; `test_worker_interpreter_is_in_exact_job_before_go` dijalankan di Jalur 1 bersama seluruh `test_process_job.py` dan lulus di invocation 118 passed. Owner sebelumnya melaporkan 5/5 lulus sendiri; kegagalan baseline penuh lama belum diklasifikasikan. Tidak ada nama gagal Jalur 2 di luar 33 kasus di atas.
+
+W2 memenuhi syarat owner untuk **siap direview** berdasarkan dua jalur ini; ini bukan penerimaan W3 maupun kelulusan G3. Status blocked pada entri sebelumnya bersifat historis. Risiko: Jalur 1 invocation pertama mengalami sampel sedikit di bawah cadangan 4 GiB; tidak ada hasil tes gagal di invocation tersebut.

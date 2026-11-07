@@ -140,7 +140,7 @@ class WorkerSupervisor:
     def run_once(self) -> JobRecord | None:
         """Claim the oldest queued job, execute it in a child and publish a result."""
         context = self.admission_context
-        if os.name == "nt" or context is not None:
+        if context is not None or self.repository.coordinated:
             from apps.api.workers.admission_context import require_context
             from apps.api.workers.admission import Phase, Blocked
             require_context(context, Phase.RESERVED, role="supervisor")
@@ -192,7 +192,7 @@ class WorkerSupervisor:
 
     # -- execution ----------------------------------------------------------
     def _execute(self, job: JobRecord) -> JobRecord:
-        if os.name == "nt" or self.admission_context is not None:
+        if self.admission_context is not None:
             from apps.api.workers.admission_context import require_context
             from apps.api.workers.admission import Phase
             require_context(self.admission_context, Phase.LOCAL_READY)
@@ -270,7 +270,7 @@ class WorkerSupervisor:
         return self._publish(job, job.attempt_id, outcome)
 
     def _publish(self, job: JobRecord, attempt_id: str, outcome: _Outcome) -> JobRecord:
-        if os.name == "nt" or self.admission_context is not None:
+        if self.admission_context is not None:
             from apps.api.workers.admission_context import require_context
             from apps.api.workers.admission import Phase
             require_context(self.admission_context, Phase.RUNNING)
@@ -371,7 +371,7 @@ class WorkerSupervisor:
 
     def _spawn_and_wait(self, job: JobRecord, attempt_id: str) -> _Outcome:
         admission = self.admission_context
-        if os.name == "nt" or admission is not None:
+        if admission is not None:
             from apps.api.workers.admission_context import require_context, ChildChannel
             from apps.api.workers.admission import Phase
             require_context(admission, Phase.LOCAL_READY)

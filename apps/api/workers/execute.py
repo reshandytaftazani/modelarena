@@ -149,7 +149,7 @@ def child_main(
 ) -> None:
     """Run one workload and report a bounded result. Never returns data rows."""
     permit = None
-    if os.name == "nt" or admission_channel is not None:
+    if admission_channel is not None or work_body is not None:
         from apps.api.workers.admission_context import child_permit
         permit = child_permit(admission_channel, attempt_id)
     if input_channel is not None:

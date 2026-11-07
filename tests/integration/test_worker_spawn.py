@@ -8,6 +8,7 @@ trained model or generated artifact is involved.
 """
 
 from concurrent.futures import ThreadPoolExecutor
+import json
 import os
 import sqlite3
 import subprocess
@@ -189,35 +190,61 @@ def test_crashed_collector_reservation_blocks_supervisor_even_if_lock_missing(tm
     job = _queued_job(repo, tmp_path)
     folder = tmp_path / "benchmarks"
     folder.mkdir()
-    code = ("import os,sys,psutil; from pathlib import Path; "
-            "from apps.api.database.repository import JobRepository; "
-            "root=Path(sys.argv[1]); repo=JobRepository(root/'metadata.sqlite3'); "
-            "repo.reserve_collector(root/'benchmarks'/'full.lock','crash',os.getpid(),psutil.Process().create_time()); "
+    code = ("import json,os,sqlite3,sys,psutil; from pathlib import Path; "
+            "root=Path(sys.argv[1]); pid=os.getpid(); created=psutil.Process().create_time(); "
+            "db=sqlite3.connect(root/'metadata.sqlite3'); "
+            "db.execute('INSERT INTO collector_admission VALUES(1,?,?,?)',('crash',pid,created)); "
+            "db.commit(); db.close(); "
+            "(root/'benchmarks'/'full.lock').write_text(json.dumps(dict(admission_token='crash',pid=pid,process_created=created))); "
             "os._exit(0)")
     subprocess.run([sys.executable, "-c", code, str(tmp_path)], check=True, timeout=20)
     lock = folder / "full.lock"
     assert lock.is_file()
+    identity = json.loads(lock.read_text())
+    with sqlite3.connect(repo.path) as db:
+        assert db.execute("SELECT token,pid,process_created FROM collector_admission").fetchone() == (
+            "crash", identity["pid"], identity["process_created"])
     # Simulate external loss of this synthetic lock: the durable row must still block.
     lock.unlink()
     worker = _supervisor(repo)
     assert worker.run_once() is None
     assert worker.last_child_pid is None
     assert repo.get_job(job.job_id).state == "queued"
+    with sqlite3.connect(repo.path) as db:
+        assert db.execute("SELECT token,pid,process_created FROM collector_admission").fetchone() == (
+            "crash", identity["pid"], identity["process_created"])
 
 
 def test_collector_release_rejects_changed_identity_and_retains_evidence(tmp_path):
-    import psutil
-    repo = JobRepository(tmp_path / "metadata.sqlite3")
-    folder = tmp_path / "benchmarks"
-    folder.mkdir()
-    lock = folder / "full.lock"
-    created = psutil.Process().create_time()
-    repo.reserve_collector(lock, "owner", os.getpid(), created)
-    with pytest.raises(ConflictError):
-        repo.release_collector(lock, "owner", os.getpid(), created + 1)
-    assert lock.exists()
+    from apps.api.workers.admission import Blocked
+    from tests.admission_support import context, state
+    ctx = context(tmp_path, "full")
+    ctx.prepare_self()
+    repo, lock = ctx.repository, ctx.lock
+    token, pid, created = ctx.owner.reservation, os.getpid(), ctx.collector_created
+    identity = json.loads(lock.read_text())
+    assert (identity["admission_token"], identity["pid"], identity["process_created"]) == (token, pid, created)
     with sqlite3.connect(repo.path) as db:
-        assert db.execute("SELECT token FROM collector_admission").fetchone()[0] == "owner"
+        assert db.execute("SELECT token,pid,process_created FROM collector_admission").fetchone() == (token, pid, created)
+    observed = []
+    original_trace = sys.gettrace()
+    def trace(frame, event, arg):
+        if frame.f_code is type(repo).release_collector.__wrapped__.__code__ and event == "exception":
+            observed.append(arg[1])
+        return trace
+    try:
+        sys.settrace(trace)
+        with pytest.raises(Blocked, match="^AUTHORITY_UNAVAILABLE$"):
+            repo.release_collector(lock, token, pid, created + 1)
+    finally:
+        sys.settrace(original_trace)
+    assert any(type(exc) is ConflictError and str(exc) == "Collector admission ownership is unknown" for exc in observed)
+    assert lock.exists()
+    assert json.loads(lock.read_text()) == identity
+    with sqlite3.connect(repo.path) as db:
+        assert db.execute("SELECT token,pid,process_created FROM collector_admission").fetchone() == (token, pid, created)
+    assert any(op["kind"] == "release_collector" and op["target"] == token and op["status"] == "intent"
+               for op in state(ctx.gate)["operations"])
 
 
 def test_inaccessible_collector_lock_blocks_supervisor(tmp_path, monkeypatch):
