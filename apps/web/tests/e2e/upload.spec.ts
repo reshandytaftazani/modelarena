@@ -90,8 +90,8 @@ test.beforeAll(async () => {
     }
   });
 
-  apiProcess.stderr?.on("data", (chunk: Buffer) => {
-    // console.error("API STDERR:", chunk.toString());
+  apiProcess.stderr?.on("data", () => {
+    // stderr monitoring if needed
   });
 
   // Tunggu hingga session token terdeteksi dan server merespons
@@ -323,7 +323,7 @@ test.describe("D22b: Dataset Upload & Training-Only Profile Flow", () => {
     await expect(badge).toHaveText("Partisi: training");
   });
 
-  test("5. Navigasi hanya dengan keyboard dari awal hingga akhir", async ({
+  test("5. Navigasi hanya dengan keyboard dengan Tab nyata dan penegasan fokus", async ({
     page,
   }) => {
     const csvContent = generateCsv(25, (i) => ({
@@ -337,53 +337,74 @@ test.describe("D22b: Dataset Upload & Training-Only Profile Flow", () => {
 
     await page.goto("/");
 
-    // 1. Fokus ke base URL via keyboard
-    await page.locator("#base-url-input").focus();
+    // 1. Tab pertama kali dari dokumen atas ke input base URL
+    await page.keyboard.press("Tab");
+    await expect(page.locator("#base-url-input")).toBeFocused();
     await page.keyboard.press("Control+A");
     await page.keyboard.type(apiBaseUrl);
 
-    // 2. Tab ke token sesi
+    // 2. Tab ke input token sesi
     await page.keyboard.press("Tab");
+    await expect(page.locator("#token-input")).toBeFocused();
     await page.keyboard.type(sessionToken);
 
     // 3. Tab ke tombol Periksa Status Layanan dan tekan Enter
     await page.keyboard.press("Tab");
+    await expect(page.locator("#check-health-button")).toBeFocused();
     await page.keyboard.press("Enter");
     await expect(page.locator("text=Status Penyimpanan:")).toBeVisible();
 
-    // 4. Pilih file melalui input file
+    // 4. Tab ke input berkas
+    await page.keyboard.press("Tab");
+    await expect(page.locator("#dataset-file-input")).toBeFocused();
+    // Catatan programmatic: setInputFiles digunakan karena kotak dialog file picker
+    // sistem operasi dilindungi oleh sandbox keamanan peramban dan tidak dapat
+    // dioperasikan melalui simulasi penekanan tombol keyboard.
     await page.locator("#dataset-file-input").setInputFiles(filePath);
 
     // 5. Tab ke tombol Unggah CSV dan tekan Enter
-    await page.locator("#dataset-file-input").focus();
     await page.keyboard.press("Tab");
+    await expect(page.locator("#upload-button")).toBeFocused();
     await page.keyboard.press("Enter");
 
     await expect(page.locator("#structural-preview-card")).toBeVisible();
 
-    // 6. Navigasi ke form konfigurasi
-    await page.locator("#target-select").focus();
-    await page.locator("#target-select").selectOption("k_target");
-
-    await page.keyboard.press("Tab"); // ke task-select
-    await page.locator("#task-select").selectOption("binary_classification");
-
-    // Tab ke positive-label-input
+    // 6. Tab ke target-select
     await page.keyboard.press("Tab");
+    await expect(page.locator("#target-select")).toBeFocused();
+    // Pilih target dengan tombol panah keyboard
+    await page.keyboard.press("ArrowDown");
+
+    // 7. Tab ke task-select
+    await page.keyboard.press("Tab");
+    await expect(page.locator("#task-select")).toBeFocused();
+    // Pilih binary_classification dengan panah bawah keyboard
+    await page.keyboard.press("ArrowDown");
+    await expect(page.locator("#task-select")).toHaveValue("binary_classification");
+
+    // 8. Tab ke positive-label-input (muncul setelah binary_classification dipilih)
+    await page.keyboard.press("Tab");
+    await expect(page.locator("#positive-label-input")).toBeFocused();
     await page.keyboard.type("1");
 
-    // Tab sampai ke tombol submit dan tekan Enter
-    await page.locator("#submit-config-button").focus();
+    // 9. Tab melewati kontrol fitur hingga tombol Kirim Konfigurasi terfokus
+    while (
+      (await page.evaluate(() => document.activeElement?.id)) !==
+      "submit-config-button"
+    ) {
+      await page.keyboard.press("Tab");
+    }
+    await expect(page.locator("#submit-config-button")).toBeFocused();
     await page.keyboard.press("Enter");
 
-    // Verifikasi profil berhasil ditampilkan hanya via keyboard
+    // Verifikasi profil berhasil ditampilkan hanya via alur keyboard
     await expect(page.locator("#training-profile-card")).toBeVisible();
     await expect(page.locator("#partition-badge")).toContainText(
       "Partisi: training",
     );
   });
 
-  test("6. Tidak ada pratinjau holdout atau kebocoran data holdout", async ({
+  test("6. Tidak ada pratinjau holdout dan verifikasi semua request API yang terekam", async ({
     page,
   }) => {
     const csvContent = generateCsv(30, (i) => ({
@@ -394,6 +415,24 @@ test.describe("D22b: Dataset Upload & Training-Only Profile Flow", () => {
 
     const filePath = path.join(tempModelArenaHome, "holdout_check.csv");
     fs.writeFileSync(filePath, csvContent);
+
+    // Rekam semua request yang keluar menuju backend API
+    const recordedRequests: Array<{ method: string; path: string; url: string }> =
+      [];
+    page.on("request", (req) => {
+      try {
+        const u = new URL(req.url());
+        if (u.port === String(apiPort)) {
+          recordedRequests.push({
+            method: req.method(),
+            path: u.pathname,
+            url: req.url(),
+          });
+        }
+      } catch {
+        // Abaikan URL tidak valid
+      }
+    });
 
     await page.goto(
       `/?api=${encodeURIComponent(apiBaseUrl)}&token=${encodeURIComponent(sessionToken)}`,
@@ -407,6 +446,26 @@ test.describe("D22b: Dataset Upload & Training-Only Profile Flow", () => {
     await page.locator("#submit-config-button").click();
     await expect(page.locator("#training-profile-card")).toBeVisible();
 
+    // Verifikasi semua request API yang terekam termasuk dalam rute yang diizinkan
+    expect(recordedRequests.length).toBeGreaterThan(0);
+    const allowedPatterns = [
+      /^GET \/health$/,
+      /^POST \/api\/v1\/datasets$/,
+      /^POST \/api\/v1\/datasets\/[0-9a-f-]+\/configurations$/,
+      /^GET \/api\/v1\/configurations\/[0-9a-f-]+\/profile$/,
+    ];
+
+    for (const req of recordedRequests) {
+      const signature = `${req.method} ${req.path}`;
+      const isAllowed = allowedPatterns.some((pattern) =>
+        pattern.test(signature),
+      );
+      expect(
+        isAllowed,
+        `Request tidak sah terdeteksi: ${signature} (${req.url})`,
+      ).toBe(true);
+    }
+
     // Verifikasi teks keseluruhan halaman
     const pageContent = await page.content();
 
@@ -418,5 +477,39 @@ test.describe("D22b: Dataset Upload & Training-Only Profile Flow", () => {
 
     // Catatan perlindungan holdout harus ada
     await expect(page.locator("#holdout-protection-note")).toBeVisible();
+  });
+
+  test("7. Validasi host loopback dan pembersihan parameter token dari URL", async ({
+    page,
+  }) => {
+    const evilHost = "http://evil.example:9999";
+    const interceptedEvilRequests: string[] = [];
+
+    page.on("request", (req) => {
+      try {
+        const u = new URL(req.url());
+        if (u.hostname === "evil.example" || u.host.includes("evil.example")) {
+          interceptedEvilRequests.push(req.url());
+        }
+      } catch {}
+    });
+
+    // Buka aplikasi dengan parameter baseUrl tidak valid dan token
+    await page.goto(`/?api=${encodeURIComponent(evilHost)}&token=x`);
+
+    // 1. Assert page.url() tidak lagi memuat "token=" setelah dibaca dan dibersihkan
+    await expect.poll(() => page.url()).not.toContain("token=");
+    expect(page.url()).not.toContain("token=");
+    expect(page.url()).not.toContain("token=x");
+
+    // 2. Klik periksa status
+    await page.locator("#check-health-button").click();
+
+    // 3. UI menampilkan galat loopback
+    await expect(page.locator("#connection-error")).toBeVisible();
+    await expect(page.locator("#connection-error")).toContainText("loopback");
+
+    // 4. Assert sama sekali tidak ada request ke evil host
+    expect(interceptedEvilRequests.length).toBe(0);
   });
 });

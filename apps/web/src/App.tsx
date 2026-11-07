@@ -7,20 +7,10 @@ import {
   FileSpreadsheet,
   Key,
   Layers,
-  Server,
   ShieldAlert,
   Sliders,
   Table,
 } from "lucide-react";
-import {
-  ResponsiveContainer,
-  LineChart,
-  Line,
-  XAxis,
-  YAxis,
-  CartesianGrid,
-  Tooltip,
-} from "recharts";
 import { createApiClient, ApiError } from "./lib/api";
 import type {
   ConfigurationInput,
@@ -43,16 +33,27 @@ import { Input } from "./components/ui/input";
 import { Badge } from "./components/ui/badge";
 import { Alert, AlertDescription, AlertTitle } from "./components/ui/alert";
 
-const ILLUSTRATIVE_CHART_DATA = [
-  { tahap: "Langkah 1", nilai: 0.82 },
-  { tahap: "Langkah 2", nilai: 0.61 },
-  { tahap: "Langkah 3", nilai: 0.47 },
-  { tahap: "Langkah 4", nilai: 0.38 },
-  { tahap: "Langkah 5", nilai: 0.32 },
-];
+export function isValidLoopbackUrl(urlString: string): boolean {
+  try {
+    const url = new URL(urlString);
+    if (url.protocol !== "http:" && url.protocol !== "https:") {
+      return false;
+    }
+    const hostname = url.hostname.toLowerCase();
+    if (hostname !== "localhost" && hostname !== "127.0.0.1") {
+      return false;
+    }
+    if (url.username || url.password) {
+      return false;
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
 
 export function App(): React.JSX.Element {
-  // Sesi & Koneksi (In-memory state only, no localStorage / sessionStorage)
+  // Sesi & Koneksi (In-memory state only; never stored in localStorage / sessionStorage)
   const [token, setToken] = useState<string>(() => {
     if (typeof window !== "undefined") {
       const params = new URLSearchParams(window.location.search);
@@ -70,6 +71,23 @@ export function App(): React.JSX.Element {
   const [health, setHealth] = useState<HealthResponse | null>(null);
   const [healthLoading, setHealthLoading] = useState<boolean>(false);
   const [healthError, setHealthError] = useState<string | null>(null);
+
+  // Amankan URL: bersihkan parameter ?api= dan ?token= setelah dibaca ke memori
+  useEffect(() => {
+    if (typeof window !== "undefined") {
+      const params = new URLSearchParams(window.location.search);
+      const apiParam = params.get("api");
+      if (apiParam && !isValidLoopbackUrl(apiParam)) {
+        setHealthError(
+          "Alamat server API harus menggunakan loopback (http://localhost atau http://127.0.0.1) yang valid.",
+        );
+      }
+      if (params.has("api") || params.has("token")) {
+        const cleanUrl = window.location.pathname;
+        window.history.replaceState({}, document.title, cleanUrl);
+      }
+    }
+  }, []);
 
   // Unggah Dataset State
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
@@ -135,6 +153,11 @@ export function App(): React.JSX.Element {
   };
 
   const getClient = () => {
+    if (!isValidLoopbackUrl(baseUrl)) {
+      throw new Error(
+        "Alamat server API harus menggunakan loopback (http://localhost atau http://127.0.0.1) yang valid.",
+      );
+    }
     return createApiClient({
       baseUrl,
       getToken: () => token.trim(),
@@ -142,6 +165,14 @@ export function App(): React.JSX.Element {
   };
 
   const checkHealth = async () => {
+    if (!isValidLoopbackUrl(baseUrl)) {
+      setHealthError(
+        "Alamat server API harus menggunakan loopback (http://localhost atau http://127.0.0.1) yang valid.",
+      );
+      setHealth(null);
+      return;
+    }
+
     if (!token.trim()) {
       setHealthError("Token sesi diperlukan untuk mengakses endpoint backend.");
       setHealth(null);
@@ -170,6 +201,12 @@ export function App(): React.JSX.Element {
   };
 
   const handleUpload = async () => {
+    if (!isValidLoopbackUrl(baseUrl)) {
+      setUploadError(
+        "Alamat server API harus menggunakan loopback (http://localhost atau http://127.0.0.1) yang valid.",
+      );
+      return;
+    }
     if (!selectedFile) {
       setUploadError("Pilih berkas CSV terlebih dahulu.");
       return;
@@ -201,6 +238,12 @@ export function App(): React.JSX.Element {
   };
 
   const handleSubmitConfiguration = async () => {
+    if (!isValidLoopbackUrl(baseUrl)) {
+      setConfigError(
+        "Alamat server API harus menggunakan loopback (http://localhost atau http://127.0.0.1) yang valid.",
+      );
+      return;
+    }
     if (!dataset) {
       setConfigError("Unggah dataset sebelum membuat konfigurasi.");
       return;
@@ -401,7 +444,7 @@ export function App(): React.JSX.Element {
           </CardFooter>
         </Card>
 
-        {/* 2. Unggah Dataset (D22b Bagian 1) */}
+        {/* 2. Unggah Dataset */}
         <Card>
           <CardHeader>
             <div className="flex items-center space-x-2">
@@ -455,7 +498,7 @@ export function App(): React.JSX.Element {
           </CardFooter>
         </Card>
 
-        {/* 3. Pratinjau Struktural (Structural Preview - D22b Bagian 2) */}
+        {/* 3. Pratinjau Struktural (HANYA respons server) */}
         {dataset && (
           <Card id="structural-preview-card">
             <CardHeader>
@@ -531,7 +574,7 @@ export function App(): React.JSX.Element {
           </Card>
         )}
 
-        {/* 4. Form Konfigurasi Dataset (D22b Bagian 3) */}
+        {/* 4. Form Konfigurasi Dataset */}
         {dataset && (
           <Card id="configuration-form-card">
             <CardHeader>
@@ -748,7 +791,7 @@ export function App(): React.JSX.Element {
           </Card>
         )}
 
-        {/* 5. Tampilan Profil Data Training-Only (D22b Bagian 4 & 5) */}
+        {/* 5. Tampilan Profil Data Training-Only */}
         {configuration && (
           <Card id="training-profile-card">
             <CardHeader>
@@ -891,7 +934,7 @@ export function App(): React.JSX.Element {
                 </div>
               </div>
 
-              {/* Peringatan Profil / Evaluasi Ilmiah */}
+              {/* Peringatan Profil */}
               {configuration.profile.warnings.length > 0 && (
                 <div className="space-y-2">
                   <div className="text-xs font-semibold text-slate-700">
@@ -926,40 +969,6 @@ export function App(): React.JSX.Element {
             </CardContent>
           </Card>
         )}
-
-        {/* Verifikasi Recharts */}
-        <Card>
-          <CardHeader>
-            <div className="flex items-center space-x-2">
-              <Server className="h-5 w-5 text-slate-600" />
-              <CardTitle className="text-base">
-                Verifikasi Pustaka Grafik (Recharts)
-              </CardTitle>
-            </div>
-            <CardDescription>
-              Skema ilustratif struktur visualisasi kurva (komponen antarmuka percontohan, bukan data terukur)
-            </CardDescription>
-          </CardHeader>
-          <CardContent>
-            <div className="h-48 w-full">
-              <ResponsiveContainer>
-                <LineChart data={ILLUSTRATIVE_CHART_DATA}>
-                  <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
-                  <XAxis dataKey="tahap" tick={{ fontSize: 11 }} />
-                  <YAxis domain={[0, 1]} tick={{ fontSize: 11 }} />
-                  <Tooltip />
-                  <Line
-                    type="monotone"
-                    dataKey="nilai"
-                    stroke="#2563eb"
-                    strokeWidth={2}
-                    dot={{ r: 3 }}
-                  />
-                </LineChart>
-              </ResponsiveContainer>
-            </div>
-          </CardContent>
-        </Card>
       </main>
     </div>
   );
