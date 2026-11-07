@@ -72,14 +72,14 @@ export function App(): React.JSX.Element {
   const [healthLoading, setHealthLoading] = useState<boolean>(false);
   const [healthError, setHealthError] = useState<string | null>(null);
 
-  // Amankan URL: bersihkan parameter ?api= dan ?token= setelah dibaca ke memori
+  // Secure URL: scrub ?api= and ?token= parameters after reading into memory
   useEffect(() => {
     if (typeof window !== "undefined") {
       const params = new URLSearchParams(window.location.search);
       const apiParam = params.get("api");
       if (apiParam && !isValidLoopbackUrl(apiParam)) {
         setHealthError(
-          "Alamat server API harus menggunakan loopback (http://localhost atau http://127.0.0.1) yang valid.",
+          "API server address must use a valid loopback (http://localhost or http://127.0.0.1).",
         );
       }
       if (params.has("api") || params.has("token")) {
@@ -89,13 +89,13 @@ export function App(): React.JSX.Element {
     }
   }, []);
 
-  // Unggah Dataset State
+  // Upload Dataset State
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [uploading, setUploading] = useState<boolean>(false);
   const [uploadError, setUploadError] = useState<string | null>(null);
   const [dataset, setDataset] = useState<DatasetResponse | null>(null);
 
-  // Konfigurasi Dataset State
+  // Configuration Dataset State
   const [task, setTask] = useState<TaskType>("regression");
   const [target, setTarget] = useState<string>("");
   const [positiveLabel, setPositiveLabel] = useState<string>("");
@@ -110,7 +110,7 @@ export function App(): React.JSX.Element {
   const [configuration, setConfiguration] =
     useState<ConfigurationResponse | null>(null);
 
-  // Inisialisasi konfigurasi saat dataset baru berhasil diunggah
+  // Initialize configuration when a new dataset is uploaded
   useEffect(() => {
     if (dataset && dataset.columns.length > 0) {
       const defaultTarget = dataset.columns[dataset.columns.length - 1];
@@ -132,7 +132,7 @@ export function App(): React.JSX.Element {
     }
   }, [dataset]);
 
-  // Perbarui daftar fitur ketika target berubah
+  // Update feature list when target changes
   const handleTargetChange = (newTarget: string) => {
     setTarget(newTarget);
     if (dataset) {
@@ -155,7 +155,7 @@ export function App(): React.JSX.Element {
   const getClient = () => {
     if (!isValidLoopbackUrl(baseUrl)) {
       throw new Error(
-        "Alamat server API harus menggunakan loopback (http://localhost atau http://127.0.0.1) yang valid.",
+        "API server address must use a valid loopback (http://localhost or http://127.0.0.1).",
       );
     }
     return createApiClient({
@@ -167,14 +167,14 @@ export function App(): React.JSX.Element {
   const checkHealth = async () => {
     if (!isValidLoopbackUrl(baseUrl)) {
       setHealthError(
-        "Alamat server API harus menggunakan loopback (http://localhost atau http://127.0.0.1) yang valid.",
+        "API server address must use a valid loopback (http://localhost or http://127.0.0.1).",
       );
       setHealth(null);
       return;
     }
 
     if (!token.trim()) {
-      setHealthError("Token sesi diperlukan untuk mengakses endpoint backend.");
+      setHealthError("Session token is required to access backend endpoints.");
       setHealth(null);
       return;
     }
@@ -193,7 +193,7 @@ export function App(): React.JSX.Element {
       } else if (err instanceof Error) {
         setHealthError(err.message);
       } else {
-        setHealthError("Gagal menghubungi server loopback.");
+        setHealthError("Failed to reach loopback server.");
       }
     } finally {
       setHealthLoading(false);
@@ -203,16 +203,16 @@ export function App(): React.JSX.Element {
   const handleUpload = async () => {
     if (!isValidLoopbackUrl(baseUrl)) {
       setUploadError(
-        "Alamat server API harus menggunakan loopback (http://localhost atau http://127.0.0.1) yang valid.",
+        "API server address must use a valid loopback (http://localhost or http://127.0.0.1).",
       );
       return;
     }
     if (!selectedFile) {
-      setUploadError("Pilih berkas CSV terlebih dahulu.");
+      setUploadError("Select a CSV file first.");
       return;
     }
     if (!token.trim()) {
-      setUploadError("Masukkan token sesi sebelum mengunggah.");
+      setUploadError("Enter session token before uploading.");
       return;
     }
 
@@ -230,7 +230,7 @@ export function App(): React.JSX.Element {
       } else if (err instanceof Error) {
         setUploadError(err.message);
       } else {
-        setUploadError("Unggah berkas CSV gagal.");
+        setUploadError("Failed to upload CSV file.");
       }
     } finally {
       setUploading(false);
@@ -240,16 +240,16 @@ export function App(): React.JSX.Element {
   const handleSubmitConfiguration = async () => {
     if (!isValidLoopbackUrl(baseUrl)) {
       setConfigError(
-        "Alamat server API harus menggunakan loopback (http://localhost atau http://127.0.0.1) yang valid.",
+        "API server address must use a valid loopback (http://localhost or http://127.0.0.1).",
       );
       return;
     }
     if (!dataset) {
-      setConfigError("Unggah dataset sebelum membuat konfigurasi.");
+      setConfigError("Upload a dataset before creating a configuration.");
       return;
     }
     if (!target) {
-      setConfigError("Pilih kolom target.");
+      setConfigError("Select a target column.");
       return;
     }
 
@@ -258,7 +258,7 @@ export function App(): React.JSX.Element {
       .map(([col, conf]) => ({ name: col, dtype: conf.dtype }));
 
     if (selectedFeatures.length === 0) {
-      setConfigError("Pilih minimal satu kolom fitur.");
+      setConfigError("Select at least one feature column.");
       return;
     }
 
@@ -292,7 +292,7 @@ export function App(): React.JSX.Element {
       } else if (err instanceof Error) {
         setConfigError(err.message);
       } else {
-        setConfigError("Konfigurasi dataset gagal.");
+        setConfigError("Failed to configure dataset.");
       }
     } finally {
       setConfiguring(false);
@@ -312,21 +312,21 @@ export function App(): React.JSX.Element {
                 ModelArena
               </h1>
               <p className="text-xs text-slate-500">
-                Evaluasi Model Lokal CPU & Validasi Silang
+                Local CPU Model Evaluation & Cross-Validation
               </p>
             </div>
           </div>
           <div className="flex items-center space-x-2">
             <Badge variant="outline" className="bg-slate-100 text-slate-700">
-              CPU Lokal
+              Local CPU
             </Badge>
             <Badge
               variant="outline"
               className="bg-amber-50 text-amber-800 border-amber-300"
             >
-              Batas Sementara (Provisional)
+              Provisional Limits
             </Badge>
-            <Badge variant="secondary">D22b Aktif</Badge>
+            <Badge variant="secondary">D22b Active</Badge>
           </div>
         </div>
       </header>
@@ -335,25 +335,25 @@ export function App(): React.JSX.Element {
         <Alert variant="warning">
           <ShieldAlert className="h-4 w-4" />
           <AlertTitle className="font-semibold">
-            Prinsip Lingkungan & Keterbatasan Proyek
+            Environment Principles & Project Limitations
           </AlertTitle>
           <AlertDescription className="mt-1 text-xs leading-relaxed text-amber-950">
-            Aplikasi ini beroperasi murni secara lokal pada CPU perangkat operator tanpa
-            ketergantungan layanan cloud atau pihak ketiga berbayar. Konfigurasi alokasi
-            sumber daya bersifat sementara (provisional) dan belum terukur sebagai jaminan
-            kapasitas. Protokol integritas melarang keras kebocoran data holdout ke antarmuka pengguna.
+            This application operates purely locally on the operator's CPU without
+            cloud dependencies or paid third-party services. Resource allocation
+            configurations are provisional and not measured as capacity guarantees.
+            The integrity protocol strictly prohibits holdout data leakage to the user interface.
           </AlertDescription>
         </Alert>
 
-        {/* 1. Sesi & Koneksi */}
+        {/* 1. Session & Connection */}
         <Card>
           <CardHeader>
             <div className="flex items-center space-x-2">
               <Key className="h-5 w-5 text-blue-600" />
-              <CardTitle className="text-lg">Konfigurasi Sesi Lokal</CardTitle>
+              <CardTitle className="text-lg">Local Session Configuration</CardTitle>
             </div>
             <CardDescription>
-              Hubungkan antarmuka ke backend loopback lokal menggunakan token sesi
+              Connect the interface to the local loopback backend using a session token
             </CardDescription>
           </CardHeader>
           <CardContent className="space-y-4">
@@ -363,7 +363,7 @@ export function App(): React.JSX.Element {
                   htmlFor="base-url-input"
                   className="text-xs font-semibold text-slate-700"
                 >
-                  Alamat Server API (Loopback)
+                  API Server Address (Loopback)
                 </label>
                 <Input
                   id="base-url-input"
@@ -379,14 +379,14 @@ export function App(): React.JSX.Element {
                   htmlFor="token-input"
                   className="text-xs font-semibold text-slate-700"
                 >
-                  Token Sesi (X-ModelArena-Token)
+                  Session Token (X-ModelArena-Token)
                 </label>
                 <Input
                   id="token-input"
                   type="password"
                   value={token}
                   onChange={(e) => setToken(e.target.value)}
-                  placeholder="Salin token rahasia dari log terminal API"
+                  placeholder="Copy secret token from API terminal log"
                   className="font-mono text-xs"
                 />
               </div>
@@ -395,7 +395,7 @@ export function App(): React.JSX.Element {
             {healthError && (
               <Alert variant="destructive" id="connection-error">
                 <AlertCircle className="h-4 w-4" />
-                <AlertTitle>Koneksi Gagal</AlertTitle>
+                <AlertTitle>Connection Failed</AlertTitle>
                 <AlertDescription className="text-xs">
                   {healthError}
                 </AlertDescription>
@@ -405,20 +405,20 @@ export function App(): React.JSX.Element {
             {health && (
               <div className="rounded-md border bg-slate-50 p-3 space-y-2 text-xs">
                 <div className="flex items-center justify-between">
-                  <span className="text-slate-600">Versi API:</span>
+                  <span className="text-slate-600">API Version:</span>
                   <span className="font-semibold text-slate-900">
                     {health.api_version}
                   </span>
                 </div>
                 <div className="flex items-center justify-between">
-                  <span className="text-slate-600">Status Penyimpanan:</span>
+                  <span className="text-slate-600">Storage Status:</span>
                   <span className="inline-flex items-center text-emerald-700 font-medium">
                     <CheckCircle2 className="mr-1 h-3.5 w-3.5" />
                     {health.storage}
                   </span>
                 </div>
                 <div className="flex items-center justify-between">
-                  <span className="text-slate-600">Status Pengawas Worker:</span>
+                  <span className="text-slate-600">Worker Supervisor Status:</span>
                   <Badge
                     variant={
                       health.worker === "available" ? "default" : "secondary"
@@ -439,20 +439,20 @@ export function App(): React.JSX.Element {
               size="sm"
             >
               <Activity className="mr-2 h-4 w-4" />
-              {healthLoading ? "Memeriksa..." : "Periksa Status Layanan"}
+              {healthLoading ? "Checking..." : "Check Service Status"}
             </Button>
           </CardFooter>
         </Card>
 
-        {/* 2. Unggah Dataset */}
+        {/* 2. Upload Dataset */}
         <Card>
           <CardHeader>
             <div className="flex items-center space-x-2">
               <FileSpreadsheet className="h-5 w-5 text-blue-600" />
-              <CardTitle className="text-lg">1. Unggah Dataset CSV</CardTitle>
+              <CardTitle className="text-lg">1. Upload CSV Dataset</CardTitle>
             </div>
             <CardDescription>
-              Kirim berkas CSV ke backend untuk validasi batas dan pembuatan digest identitas privat
+              Send CSV file to backend for boundary validation and private identity digest creation
             </CardDescription>
           </CardHeader>
           <CardContent className="space-y-4">
@@ -461,7 +461,7 @@ export function App(): React.JSX.Element {
                 htmlFor="dataset-file-input"
                 className="text-xs font-semibold text-slate-700"
               >
-                Pilih Berkas CSV
+                Select CSV File
               </label>
               <Input
                 id="dataset-file-input"
@@ -473,14 +473,14 @@ export function App(): React.JSX.Element {
                 }}
               />
               <p className="text-[11px] text-slate-500">
-                Format CSV lokal. Peramban tidak memuat isi baris ke memori antarmuka.
+                Local CSV format. Browser does not load row contents into interface memory.
               </p>
             </div>
 
             {uploadError && (
               <Alert variant="destructive" id="upload-error">
                 <AlertCircle className="h-4 w-4" />
-                <AlertTitle>Gagal Mengunggah Dataset</AlertTitle>
+                <AlertTitle>Failed to Upload Dataset</AlertTitle>
                 <AlertDescription className="text-xs">
                   {uploadError}
                 </AlertDescription>
@@ -493,29 +493,29 @@ export function App(): React.JSX.Element {
               onClick={handleUpload}
               disabled={uploading || !selectedFile}
             >
-              {uploading ? "Mengunggah..." : "Unggah CSV"}
+              {uploading ? "Uploading..." : "Upload CSV"}
             </Button>
           </CardFooter>
         </Card>
 
-        {/* 3. Pratinjau Struktural (HANYA respons server) */}
+        {/* 3. Structural Preview (Server Response ONLY) */}
         {dataset && (
           <Card id="structural-preview-card">
             <CardHeader>
               <div className="flex items-center space-x-2">
                 <Table className="h-5 w-5 text-indigo-600" />
                 <CardTitle className="text-lg">
-                  2. Pratinjau Struktural Dataset (Respons Server)
+                  2. Dataset Structural Preview (Server Response)
                 </CardTitle>
               </div>
               <CardDescription>
-                Metadata validasi dari server tanpa pembacaan isi baris peramban
+                Server validation metadata without browser reading row contents
               </CardDescription>
             </CardHeader>
             <CardContent className="space-y-4">
               <div className="grid gap-3 sm:grid-cols-3">
                 <div className="rounded border bg-white p-3">
-                  <div className="text-[11px] text-slate-500">ID Dataset</div>
+                  <div className="text-[11px] text-slate-500">Dataset ID</div>
                   <div
                     id="dataset-id"
                     className="truncate font-mono text-xs font-semibold text-slate-800"
@@ -524,28 +524,28 @@ export function App(): React.JSX.Element {
                   </div>
                 </div>
                 <div className="rounded border bg-white p-3">
-                  <div className="text-[11px] text-slate-500">Jumlah Baris</div>
+                  <div className="text-[11px] text-slate-500">Row Count</div>
                   <div
                     id="dataset-row-count"
                     className="text-base font-bold text-slate-900"
                   >
-                    {dataset.row_count} baris
+                    {dataset.row_count} rows
                   </div>
                 </div>
                 <div className="rounded border bg-white p-3">
-                  <div className="text-[11px] text-slate-500">Ukuran Berkas</div>
+                  <div className="text-[11px] text-slate-500">File Size</div>
                   <div
                     id="dataset-byte-count"
                     className="text-base font-bold text-slate-900"
                   >
-                    {dataset.byte_count} byte
+                    {dataset.byte_count} bytes
                   </div>
                 </div>
               </div>
 
               <div className="space-y-2">
                 <div className="text-xs font-semibold text-slate-700">
-                  Daftar Kolom Terdeteksi ({dataset.columns.length})
+                  Detected Columns ({dataset.columns.length})
                 </div>
                 <div
                   id="dataset-columns-list"
@@ -565,7 +565,7 @@ export function App(): React.JSX.Element {
               </div>
 
               <div className="text-[11px] text-slate-500">
-                SHA-256 Kanonikal:{" "}
+                Canonical SHA-256:{" "}
                 <span id="dataset-canonical-hash" className="font-mono">
                   {dataset.canonical_sha256}
                 </span>
@@ -574,18 +574,18 @@ export function App(): React.JSX.Element {
           </Card>
         )}
 
-        {/* 4. Form Konfigurasi Dataset */}
+        {/* 4. Dataset Configuration Form */}
         {dataset && (
           <Card id="configuration-form-card">
             <CardHeader>
               <div className="flex items-center space-x-2">
                 <Sliders className="h-5 w-5 text-indigo-600" />
                 <CardTitle className="text-lg">
-                  3. Konfigurasi Evaluasi & Fitur
+                  3. Evaluation & Feature Configuration
                 </CardTitle>
               </div>
               <CardDescription>
-                Pilih jenis tugas, kolom target, tipe fitur, dan konfirmasi perlakuan observasi
+                Select task type, target column, feature types, and confirm observation handling
               </CardDescription>
             </CardHeader>
             <CardContent className="space-y-5">
@@ -595,7 +595,7 @@ export function App(): React.JSX.Element {
                     htmlFor="target-select"
                     className="text-xs font-semibold text-slate-700"
                   >
-                    Kolom Target
+                    Target Column
                   </label>
                   <select
                     id="target-select"
@@ -616,7 +616,7 @@ export function App(): React.JSX.Element {
                     htmlFor="task-select"
                     className="text-xs font-semibold text-slate-700"
                   >
-                    Jenis Tugas (Task Type)
+                    Task Type
                   </label>
                   <select
                     id="task-select"
@@ -624,9 +624,9 @@ export function App(): React.JSX.Element {
                     onChange={(e) => setTask(e.target.value as TaskType)}
                     className="flex h-10 w-full rounded-md border border-input bg-background px-3 py-2 text-sm ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
                   >
-                    <option value="regression">Regresi (regression)</option>
+                    <option value="regression">Regression (regression)</option>
                     <option value="binary_classification">
-                      Klasifikasi Biner (binary_classification)
+                      Binary Classification (binary_classification)
                     </option>
                   </select>
                 </div>
@@ -638,25 +638,25 @@ export function App(): React.JSX.Element {
                     htmlFor="positive-label-input"
                     className="text-xs font-semibold text-slate-700"
                   >
-                    Label Positif Target
+                    Target Positive Label
                   </label>
                   <Input
                     id="positive-label-input"
                     value={positiveLabel}
                     onChange={(e) => setPositiveLabel(e.target.value)}
-                    placeholder="Masukkan nilai representasi kelas positif (mis. 1, true, ya)"
+                    placeholder="Enter positive class value representation (e.g. 1, true, yes)"
                     className="text-xs"
                   />
                   <p className="text-[11px] text-slate-500">
-                    Wajib ditentukan untuk tugas klasifikasi biner agar metrik terhitung akurat.
+                    Required for binary classification tasks for accurate metric calculation.
                   </p>
                 </div>
               )}
 
-              {/* Pemilihan Fitur */}
+              {/* Feature Selection */}
               <div className="space-y-3">
                 <div className="text-xs font-semibold text-slate-700">
-                  Seleksi Fitur dan Tipe Data
+                  Feature Selection and Data Types
                 </div>
                 <div
                   id="features-selection-list"
@@ -703,7 +703,7 @@ export function App(): React.JSX.Element {
                               htmlFor={`feature-dtype-${col}`}
                               className="text-[11px] text-slate-500"
                             >
-                              Tipe:
+                              Type:
                             </label>
                             <select
                               id={`feature-dtype-${col}`}
@@ -731,7 +731,7 @@ export function App(): React.JSX.Element {
                 </div>
               </div>
 
-              {/* Pengakuan Risiko Duplikasi */}
+              {/* Duplicate Risk Acknowledgement */}
               <div className="space-y-3 pt-2">
                 <div className="flex items-start space-x-3 rounded-md border border-amber-200 bg-amber-50/40 p-3">
                   <input
@@ -746,12 +746,12 @@ export function App(): React.JSX.Element {
                       htmlFor="acknowledge-duplicates-checkbox"
                       className="text-xs font-medium text-amber-950 cursor-pointer"
                     >
-                      Saya memahami dan mengakui risiko data duplikat/observasi berulang.
+                      I understand and acknowledge the risk of duplicate data/repeated observations.
                     </label>
                     <p className="text-[11px] text-amber-900 leading-relaxed">
-                      Pembagian acak (random split) mengasumsikan observasi saling independen.
-                      Keberadaan baris dengan fitur sama (termasuk bila targetnya berbeda) dapat
-                      membuat estimasi evaluasi tampak lebih optimis. Baris tetap dipertahankan.
+                      Random splitting assumes observations are independent.
+                      The presence of rows with identical features (even with differing targets) can
+                      make evaluation estimates appear overly optimistic. Rows are preserved.
                     </p>
                   </div>
                 </div>
@@ -759,11 +759,11 @@ export function App(): React.JSX.Element {
                 {duplicateWarning && (
                   <Alert variant="warning" id="duplicate-warning-alert">
                     <AlertCircle className="h-4 w-4" />
-                    <AlertTitle>Peringatan Risiko Duplikat Terdeteksi</AlertTitle>
+                    <AlertTitle>Duplicate Risk Warning Detected</AlertTitle>
                     <AlertDescription className="text-xs">
-                      Server menolak konfigurasi karena terdeteksi baris dengan fitur berulang
-                      (atau target berbeda) yang belum diakui secara eksplisit. Centang kotak
-                      konfirmasi pengakuan risiko di atas sebelum mengirim ulang.
+                      Server rejected the configuration due to detected rows with repeated features
+                      (or differing targets) that have not been explicitly acknowledged. Check the
+                      risk acknowledgement box above before resubmitting.
                     </AlertDescription>
                   </Alert>
                 )}
@@ -772,7 +772,7 @@ export function App(): React.JSX.Element {
               {configError && !duplicateWarning && (
                 <Alert variant="destructive" id="config-error">
                   <AlertCircle className="h-4 w-4" />
-                  <AlertTitle>Gagal Membuat Konfigurasi</AlertTitle>
+                  <AlertTitle>Failed to Create Configuration</AlertTitle>
                   <AlertDescription className="text-xs">
                     {configError}
                   </AlertDescription>
@@ -785,13 +785,13 @@ export function App(): React.JSX.Element {
                 onClick={handleSubmitConfiguration}
                 disabled={configuring}
               >
-                {configuring ? "Memproses..." : "Kirim Konfigurasi"}
+                {configuring ? "Processing..." : "Submit Configuration"}
               </Button>
             </CardFooter>
           </Card>
         )}
 
-        {/* 5. Tampilan Profil Data Training-Only */}
+        {/* 5. Training-Only Data Profile Display */}
         {configuration && (
           <Card id="training-profile-card">
             <CardHeader>
@@ -799,88 +799,88 @@ export function App(): React.JSX.Element {
                 <div className="flex items-center space-x-2">
                   <Layers className="h-5 w-5 text-emerald-600" />
                   <CardTitle className="text-lg">
-                    4. Profil Data Partisi Training
+                    4. Training Partition Data Profile
                   </CardTitle>
                 </div>
                 <Badge
                   id="partition-badge"
                   className="bg-emerald-600 font-mono text-xs"
                 >
-                  Partisi: {configuration.profile.partition}
+                  Partition: {configuration.profile.partition}
                 </Badge>
               </div>
               <CardDescription>
-                Analisis statistik hanya dari data latihan yang terisolasi. Data holdout dikunci.
+                Statistical analysis from isolated training data only. Holdout data is locked.
               </CardDescription>
             </CardHeader>
             <CardContent className="space-y-5">
               <div className="grid gap-3 sm:grid-cols-3">
                 <div className="rounded border bg-white p-3">
                   <div className="text-[11px] text-slate-500">
-                    Jumlah Baris Training
+                    Training Row Count
                   </div>
                   <div
                     id="profile-row-count"
                     className="text-base font-bold text-slate-900"
                   >
-                    {configuration.profile.row_count} baris
+                    {configuration.profile.row_count} rows
                   </div>
                 </div>
 
                 <div className="rounded border bg-white p-3">
-                  <div className="text-[11px] text-slate-500">Fitur Aktif</div>
+                  <div className="text-[11px] text-slate-500">Active Features</div>
                   <div
                     id="profile-feature-count"
                     className="text-base font-bold text-slate-900"
                   >
-                    {configuration.profile.feature_count} fitur
+                    {configuration.profile.feature_count} features
                   </div>
                 </div>
 
                 <div className="rounded border bg-white p-3">
-                  <div className="text-[11px] text-slate-500">Status Kunci Holdout</div>
+                  <div className="text-[11px] text-slate-500">Holdout Lock Status</div>
                   <div
                     id="holdout-lock-status"
                     className="text-sm font-semibold text-slate-800"
                   >
-                    {configuration.holdout_lock || "tersedia (terisolasi)"}
+                    {configuration.holdout_lock || "available (isolated)"}
                   </div>
                 </div>
               </div>
 
-              {/* Rincian Duplikasi Data */}
+              {/* Duplicate Data Details */}
               <div className="rounded-md border p-3 bg-slate-50">
                 <div className="text-xs font-bold text-slate-800 mb-2">
-                  Laporan Deteksi Duplikasi (Observasi Berulang)
+                  Duplicate Detection Report (Repeated Observations)
                 </div>
                 <div className="grid gap-2 text-xs sm:grid-cols-2 lg:grid-cols-3">
                   <div>
-                    <span className="text-slate-500">Grup Fitur Berulang: </span>
+                    <span className="text-slate-500">Repeated Feature Groups: </span>
                     <span id="dup-feature-groups" className="font-semibold">
                       {configuration.profile.duplicates.feature_groups}
                     </span>
                   </div>
                   <div>
-                    <span className="text-slate-500">Baris Fitur Ekstra: </span>
+                    <span className="text-slate-500">Extra Feature Rows: </span>
                     <span id="dup-feature-extra" className="font-semibold">
                       {configuration.profile.duplicates.feature_extra_rows}
                     </span>
                   </div>
                   <div>
-                    <span className="text-slate-500">Grup Baris Penuh: </span>
+                    <span className="text-slate-500">Full Row Groups: </span>
                     <span id="dup-full-groups" className="font-semibold">
                       {configuration.profile.duplicates.full_row_groups}
                     </span>
                   </div>
                   <div>
-                    <span className="text-slate-500">Baris Penuh Ekstra: </span>
+                    <span className="text-slate-500">Extra Full Rows: </span>
                     <span id="dup-full-extra" className="font-semibold">
                       {configuration.profile.duplicates.full_row_extra_rows}
                     </span>
                   </div>
                   <div className="sm:col-span-2">
                     <span className="text-slate-500">
-                      Grup Fitur Serupa dengan Target Berbeda:{" "}
+                      Similar Feature Groups with Differing Targets:{" "}
                     </span>
                     <span
                       id="dup-conflicting"
@@ -892,10 +892,10 @@ export function App(): React.JSX.Element {
                 </div>
               </div>
 
-              {/* Profil Fitur-fitur */}
+              {/* Feature Profiles */}
               <div className="space-y-2">
                 <div className="text-xs font-semibold text-slate-700">
-                  Rincian Profil Fitur Training
+                  Training Feature Profile Details
                 </div>
                 <div className="space-y-2">
                   {configuration.profile.features.map((feat) => (
@@ -912,18 +912,18 @@ export function App(): React.JSX.Element {
                         </Badge>
                       </div>
                       <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-slate-600 text-[11px] pt-1">
-                        <div>Nilai Unik: {feat.distinct_count}</div>
-                        <div>Nilai Kosong: {feat.missing_count}</div>
+                        <div>Unique Values: {feat.distinct_count}</div>
+                        <div>Missing Values: {feat.missing_count}</div>
                         {feat.numeric && (
                           <>
                             <div>
-                              Rata-rata:{" "}
+                              Mean:{" "}
                               {feat.numeric.mean !== null
                                 ? feat.numeric.mean.toFixed(2)
                                 : "-"}
                             </div>
                             <div>
-                              Rentang: {feat.numeric.minimum} -{" "}
+                              Range: {feat.numeric.minimum} -{" "}
                               {feat.numeric.maximum}
                             </div>
                           </>
@@ -934,11 +934,11 @@ export function App(): React.JSX.Element {
                 </div>
               </div>
 
-              {/* Peringatan Profil */}
+              {/* Profile Warnings */}
               {configuration.profile.warnings.length > 0 && (
                 <div className="space-y-2">
                   <div className="text-xs font-semibold text-slate-700">
-                    Peringatan Karakteristik Dataset ({configuration.profile.warnings.length})
+                    Dataset Characteristic Warnings ({configuration.profile.warnings.length})
                   </div>
                   <div className="space-y-1.5">
                     {configuration.profile.warnings.map((warn, idx) => (
@@ -956,15 +956,15 @@ export function App(): React.JSX.Element {
                 </div>
               )}
 
-              {/* Jaminan Isolasi Holdout */}
+              {/* Holdout Isolation Guarantee */}
               <div
                 id="holdout-protection-note"
                 className="rounded-md border border-slate-200 bg-slate-100/70 p-3 text-xs text-slate-600 leading-relaxed"
               >
-                <strong>Catatan Perlindungan Holdout:</strong> Data evaluasi akhir (holdout)
-                sepenuhnya terisolasi pada backend server dan tidak pernah dimuat atau
-                dipratinjau di peramban ini. Hanya data partisi latihan yang dianalisis
-                pada tabel profil di atas.
+                <strong>Holdout Protection Note:</strong> Final evaluation (holdout)
+                data is completely isolated on the backend server and is never loaded or
+                previewed in this browser. Only training partition data is analyzed
+                in the profile table above.
               </div>
             </CardContent>
           </Card>
