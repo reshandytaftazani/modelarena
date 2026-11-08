@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useRef } from "react";
 import {
   Activity,
   AlertCircle,
@@ -7,6 +7,7 @@ import {
   FileSpreadsheet,
   Key,
   Layers,
+  Play,
   ShieldAlert,
   Sliders,
   Table,
@@ -16,8 +17,10 @@ import type {
   ConfigurationInput,
   ConfigurationResponse,
   DatasetResponse,
+  ExperimentInput,
   FeatureType,
   HealthResponse,
+  JobResponse,
   TaskType,
 } from "./lib/types";
 import { Button } from "./components/ui/button";
@@ -52,6 +55,61 @@ export function isValidLoopbackUrl(urlString: string): boolean {
   }
 }
 
+export function parseUrlHash(): {
+  configId?: string;
+  experimentId?: string;
+  jobId?: string;
+} {
+  if (typeof window === "undefined") return {};
+  const hash = window.location.hash.startsWith("#")
+    ? window.location.hash.slice(1)
+    : window.location.hash;
+  if (!hash) return {};
+  const params = new URLSearchParams(hash);
+  return {
+    configId: params.get("configId") || undefined,
+    experimentId: params.get("experimentId") || undefined,
+    jobId: params.get("jobId") || undefined,
+  };
+}
+
+export function updateUrlHash(updates: {
+  configId?: string | null;
+  experimentId?: string | null;
+  jobId?: string | null;
+}) {
+  if (typeof window === "undefined") return;
+  const current = parseUrlHash();
+  const params = new URLSearchParams();
+  const configId =
+    updates.configId !== undefined ? updates.configId : current.configId;
+  const experimentId =
+    updates.experimentId !== undefined
+      ? updates.experimentId
+      : current.experimentId;
+  const jobId = updates.jobId !== undefined ? updates.jobId : current.jobId;
+
+  if (configId) params.set("configId", configId);
+  if (experimentId) params.set("experimentId", experimentId);
+  if (jobId) params.set("jobId", jobId);
+
+  const hashString = params.toString();
+  const newHash = hashString ? `#${hashString}` : "";
+  if (window.location.hash !== newHash) {
+    window.location.hash = newHash;
+  }
+}
+
+export function getMetricDirection(
+  task: TaskType,
+  metricName: string,
+): "maximize" | "minimize" {
+  if (task === "binary_classification") {
+    return "maximize";
+  }
+  return metricName === "mae" || metricName === "rmse" ? "minimize" : "maximize";
+}
+
 export function App(): React.JSX.Element {
   // Sesi & Koneksi (In-memory state only; never stored in localStorage / sessionStorage)
   const [token, setToken] = useState<string>(() => {
@@ -83,7 +141,7 @@ export function App(): React.JSX.Element {
         );
       }
       if (params.has("api") || params.has("token")) {
-        const cleanUrl = window.location.pathname;
+        const cleanUrl = window.location.pathname + (window.location.hash || "");
         window.history.replaceState({}, document.title, cleanUrl);
       }
     }
@@ -110,6 +168,37 @@ export function App(): React.JSX.Element {
   const [configuration, setConfiguration] =
     useState<ConfigurationResponse | null>(null);
 
+  // Experiment Configuration & Job Enqueue State (D23a)
+  const [primaryMetric, setPrimaryMetric] = useState<string>("rmse");
+  const [modelSeed, setModelSeed] = useState<string>("42");
+  const [seedError, setSeedError] = useState<string | null>(null);
+  const [enqueuing, setEnqueuing] = useState<boolean>(false);
+  const [enqueueError, setEnqueueError] = useState<string | null>(null);
+  const [enqueuedExperiment, setEnqueuedExperiment] = useState<{
+    experimentId: string;
+    primaryMetric: string;
+    modelSeed: number;
+    job: JobResponse;
+  } | null>(null);
+
+  // In-flight guard, experiment caching, and idempotency tracking (D23a-fix)
+  const inFlightRef = useRef<boolean>(false);
+  const experimentIdRef = useRef<string | null>(null);
+  const idempotencyKeyRef = useRef<string | null>(null);
+  const [, setCreatedExperimentId] = useState<string | null>(null);
+
+  const resetIntent = () => {
+    experimentIdRef.current = null;
+    idempotencyKeyRef.current = null;
+    setCreatedExperimentId(null);
+  };
+
+  const submittedTask: TaskType | undefined =
+    configuration?.profile?.target?.task;
+  const isTaskMismatched = Boolean(
+    configuration && submittedTask && task !== submittedTask,
+  );
+
   // Initialize configuration when a new dataset is uploaded
   useEffect(() => {
     if (dataset && dataset.columns.length > 0) {
@@ -129,6 +218,9 @@ export function App(): React.JSX.Element {
       setConfigError(null);
       setDuplicateWarning(false);
       setAcknowledgeDuplicates(false);
+      setEnqueuedExperiment(null);
+      setEnqueueError(null);
+      resetIntent();
     }
   }, [dataset]);
 
@@ -282,6 +374,24 @@ export function App(): React.JSX.Element {
       const res = await client.createConfiguration(dataset.dataset_id, input);
       setConfiguration(res);
       setDuplicateWarning(false);
+      setEnqueuedExperiment(null);
+      setEnqueueError(null);
+      resetIntent();
+      const configTask = res.profile.target.task;
+      if (configTask === "binary_classification") {
+        if (primaryMetric !== "f1" && primaryMetric !== "average_precision") {
+          setPrimaryMetric("f1");
+        }
+      } else {
+        if (primaryMetric !== "rmse" && primaryMetric !== "mae") {
+          setPrimaryMetric("rmse");
+        }
+      }
+      updateUrlHash({
+        configId: res.configuration_id,
+        experimentId: null,
+        jobId: null,
+      });
     } catch (err) {
       setConfiguration(null);
       if (err instanceof ApiError) {
@@ -296,6 +406,134 @@ export function App(): React.JSX.Element {
       }
     } finally {
       setConfiguring(false);
+    }
+  };
+
+  const handleTaskChange = (newTask: TaskType) => {
+    setTask(newTask);
+    if (!configuration) {
+      if (newTask === "binary_classification") {
+        setPrimaryMetric("f1");
+      } else {
+        setPrimaryMetric("rmse");
+      }
+    }
+  };
+
+  const handleMetricChange = (newMetric: string) => {
+    setPrimaryMetric(newMetric);
+    resetIntent();
+  };
+
+  const handleSeedChange = (val: string) => {
+    setModelSeed(val);
+    resetIntent();
+    const num = Number(val);
+    if (
+      !val.trim() ||
+      isNaN(num) ||
+      !Number.isInteger(num) ||
+      num < 0 ||
+      num >= 4294967296
+    ) {
+      setSeedError(
+        "Model seed must be an unsigned 32-bit integer (0 to 4294967295).",
+      );
+    } else {
+      setSeedError(null);
+    }
+  };
+
+  const handleEnqueue = async () => {
+    if (inFlightRef.current) {
+      return;
+    }
+    inFlightRef.current = true;
+    setEnqueueError(null);
+
+    try {
+      if (!isValidLoopbackUrl(baseUrl)) {
+        setEnqueueError(
+          "API server address must use a valid loopback (http://localhost or http://127.0.0.1).",
+        );
+        return;
+      }
+      if (!configuration) {
+        setEnqueueError("Dataset configuration must be submitted first.");
+        return;
+      }
+      if (task !== configuration.profile.target.task) {
+        setEnqueueError(
+          "Selected task differs from submitted configuration. Resubmit configuration to continue.",
+        );
+        return;
+      }
+      if (!token.trim()) {
+        setEnqueueError("Session token is required.");
+        return;
+      }
+      const parsedSeed = Number(modelSeed);
+      if (
+        !modelSeed.trim() ||
+        isNaN(parsedSeed) ||
+        !Number.isInteger(parsedSeed) ||
+        parsedSeed < 0 ||
+        parsedSeed >= 4294967296
+      ) {
+        setSeedError(
+          "Model seed must be an unsigned 32-bit integer (0 to 4294967295).",
+        );
+        return;
+      }
+
+      setEnqueuing(true);
+
+      const client = getClient();
+      if (!idempotencyKeyRef.current) {
+        idempotencyKeyRef.current = `job-${Date.now()}-${Math.random().toString(36).substring(2, 9)}`;
+      }
+
+      let expId = experimentIdRef.current;
+      if (!expId) {
+        const expInput: ExperimentInput = {
+          configuration_id: configuration.configuration_id,
+          primary_metric: primaryMetric,
+          model_seed: parsedSeed,
+        };
+        const expRes = await client.createExperiment(expInput);
+        expId = expRes.experiment_id;
+        experimentIdRef.current = expId;
+        setCreatedExperimentId(expId);
+      }
+
+      const jobRes = await client.enqueueJob(
+        expId,
+        idempotencyKeyRef.current,
+      );
+
+      setEnqueuedExperiment({
+        experimentId: expId,
+        primaryMetric: primaryMetric,
+        modelSeed: parsedSeed,
+        job: jobRes,
+      });
+
+      updateUrlHash({
+        configId: configuration.configuration_id,
+        experimentId: expId,
+        jobId: jobRes.job_id,
+      });
+    } catch (err) {
+      if (err instanceof ApiError) {
+        setEnqueueError(`${err.code}: ${err.message}`);
+      } else if (err instanceof Error) {
+        setEnqueueError(err.message);
+      } else {
+        setEnqueueError("Failed to enqueue experiment.");
+      }
+    } finally {
+      inFlightRef.current = false;
+      setEnqueuing(false);
     }
   };
 
@@ -326,7 +564,7 @@ export function App(): React.JSX.Element {
             >
               Provisional Limits
             </Badge>
-            <Badge variant="secondary">D22b Active</Badge>
+            <Badge variant="secondary">D23a Active</Badge>
           </div>
         </div>
       </header>
@@ -621,7 +859,7 @@ export function App(): React.JSX.Element {
                   <select
                     id="task-select"
                     value={task}
-                    onChange={(e) => setTask(e.target.value as TaskType)}
+                    onChange={(e) => handleTaskChange(e.target.value as TaskType)}
                     className="flex h-10 w-full rounded-md border border-input bg-background px-3 py-2 text-sm ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
                   >
                     <option value="regression">Regression (regression)</option>
@@ -965,6 +1203,325 @@ export function App(): React.JSX.Element {
                 data is completely isolated on the backend server and is never loaded or
                 previewed in this browser. Only training partition data is analyzed
                 in the profile table above.
+              </div>
+            </CardContent>
+          </Card>
+        )}
+
+        {/* 5. Experiment Configuration & Execution */}
+        {configuration && (
+          <Card id="experiment-config-card">
+            <CardHeader>
+              <div className="flex items-center space-x-2">
+                <Play className="h-5 w-5 text-blue-600" />
+                <CardTitle className="text-lg">
+                  5. Experiment Configuration & Execution
+                </CardTitle>
+              </div>
+              <CardDescription>
+                Choose primary evaluation metric, configure random seeds, and enqueue reproducible CV experiment
+              </CardDescription>
+            </CardHeader>
+            <CardContent className="space-y-5">
+              <div className="grid gap-4 sm:grid-cols-2">
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between">
+                    <label
+                      htmlFor="primary-metric-select"
+                      className="text-xs font-semibold text-slate-700"
+                    >
+                      Primary Evaluation Metric
+                    </label>
+                    <Badge
+                      id="metric-direction-badge"
+                      variant="outline"
+                      className="font-mono text-[10px]"
+                    >
+                      Direction:{" "}
+                      {getMetricDirection(
+                        submittedTask || task,
+                        primaryMetric,
+                      )}
+                    </Badge>
+                  </div>
+                  <select
+                    id="primary-metric-select"
+                    value={primaryMetric}
+                    onChange={(e) => handleMetricChange(e.target.value)}
+                    className="flex h-10 w-full rounded-md border border-input bg-background px-3 py-2 text-sm ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
+                  >
+                    {submittedTask === "binary_classification" ? (
+                      <>
+                        <option value="f1">f1 (Default, Maximize)</option>
+                        <option value="average_precision">
+                          average_precision (Maximize)
+                        </option>
+                      </>
+                    ) : (
+                      <>
+                        <option value="rmse">rmse (Default, Minimize)</option>
+                        <option value="mae">mae (Minimize)</option>
+                      </>
+                    )}
+                  </select>
+                  <p className="text-[11px] text-slate-500">
+                    Primary metric direction is determined by backend task specification.
+                  </p>
+                </div>
+
+                <div className="space-y-2">
+                  <label
+                    htmlFor="model-seed-input"
+                    className="text-xs font-semibold text-slate-700"
+                  >
+                    Model Seed (unsigned 32-bit integer)
+                  </label>
+                  <Input
+                    id="model-seed-input"
+                    type="number"
+                    min="0"
+                    max="4294967295"
+                    value={modelSeed}
+                    onChange={(e) => handleSeedChange(e.target.value)}
+                    className="text-xs font-mono"
+                  />
+                  {seedError ? (
+                    <div
+                      id="seed-error"
+                      className="text-xs text-red-600 font-medium"
+                    >
+                      {seedError}
+                    </div>
+                  ) : (
+                    <p className="text-[11px] text-slate-500">
+                      Default: 42. Valid range: 0 to 4294967295.
+                    </p>
+                  )}
+                </div>
+              </div>
+
+              {/* Bounded Model Families Display */}
+              <div className="space-y-2 rounded-md border bg-slate-50/50 p-3">
+                <div className="text-xs font-semibold text-slate-700">
+                  Evaluated Model Families (Architecture Defaults)
+                </div>
+                <div className="grid gap-2 sm:grid-cols-2 text-xs text-slate-600">
+                  <div className="rounded border bg-white p-2">
+                    <span className="font-semibold text-slate-800">
+                      Dummy Baseline:
+                    </span>{" "}
+                    {submittedTask === "binary_classification"
+                      ? "DummyClassifier (strategy: prior)"
+                      : "DummyRegressor (strategy: mean)"}
+                  </div>
+                  <div className="rounded border bg-white p-2">
+                    <span className="font-semibold text-slate-800">
+                      Linear Model:
+                    </span>{" "}
+                    {submittedTask === "binary_classification"
+                      ? "LogisticRegression"
+                      : "Ridge"}
+                  </div>
+                  <div className="rounded border bg-white p-2">
+                    <span className="font-semibold text-slate-800">
+                      Ensemble Tree:
+                    </span>{" "}
+                    RandomForest
+                  </div>
+                  <div className="rounded border bg-white p-2">
+                    <span className="font-semibold text-slate-800">
+                      Gradient Boosting:
+                    </span>{" "}
+                    HistGradientBoosting (early_stopping=False)
+                  </div>
+                  <div className="rounded border bg-white p-2 sm:col-span-2">
+                    <span className="font-semibold text-slate-800">
+                      Neural Network:
+                    </span>{" "}
+                    PyTorch CPU MLP (64/32 hidden units, ReLU, Adam lr=1e-3, batch=32, max 100 epochs, patience 10)
+                  </div>
+                </div>
+              </div>
+
+              {/* Resource Information & Warnings */}
+              <div
+                id="resource-limits-notice"
+                className="rounded-md border bg-slate-50 p-3 text-xs text-slate-600 space-y-1.5"
+              >
+                <div className="font-semibold text-slate-800">
+                  Resource Limits & Execution Parameters
+                </div>
+                {/* Static text mirroring ResourceLimits defaults from ml/contracts.py:328, 341, 342 (compute_threads, child_rss_bytes, system_reserve_bytes) */}
+                <div className="grid gap-1 sm:grid-cols-2 text-[11px]">
+                  <div>Execution: Local CPU only (serial CV)</div>
+                  <div>
+                    Compute threads: 4 (policy default, provisional, not
+                    measured)
+                  </div>
+                  <div>Memory Cap: 4 GiB child RSS soft cap</div>
+                  <div>
+                    System reserve: 4 GiB available RAM required to start a fit
+                    (jobs stop with resource_pressure below it)
+                  </div>
+                  <div>Queue: Single active training execution slot</div>
+                </div>
+              </div>
+
+              {/* Task Mismatch Alert */}
+              {isTaskMismatched && (
+                <Alert variant="warning" id="task-mismatch-notice">
+                  <AlertCircle className="h-4 w-4" />
+                  <AlertTitle>Configuration Task Mismatch</AlertTitle>
+                  <AlertDescription className="text-xs">
+                    The task in the configuration form ("{task}") does not
+                    match the submitted configuration task ("{submittedTask}").
+                    Enqueue is disabled until the configuration is resubmitted.
+                  </AlertDescription>
+                </Alert>
+              )}
+
+              {/* Worker Offline Alert */}
+              {health && health.worker !== "available" && (
+                <Alert variant="warning" id="worker-offline-alert">
+                  <AlertCircle className="h-4 w-4" />
+                  <AlertTitle>Worker Not Detected</AlertTitle>
+                  <AlertDescription className="text-xs">
+                    Worker status is "{health.worker}". Enqueued jobs will remain in
+                    "queued" status until an application worker process is launched.
+                  </AlertDescription>
+                </Alert>
+              )}
+
+              {enqueueError && (
+                <Alert variant="destructive" id="enqueue-error">
+                  <AlertCircle className="h-4 w-4" />
+                  <AlertTitle>Failed to Enqueue Experiment</AlertTitle>
+                  <AlertDescription className="text-xs">
+                    {enqueueError}
+                  </AlertDescription>
+                </Alert>
+              )}
+            </CardContent>
+            <CardFooter>
+              <Button
+                id="enqueue-experiment-button"
+                onClick={handleEnqueue}
+                disabled={
+                  enqueuing ||
+                  Boolean(enqueuedExperiment) ||
+                  Boolean(seedError) ||
+                  isTaskMismatched
+                }
+              >
+                {enqueuing
+                  ? "Enqueuing Experiment..."
+                  : enqueuedExperiment
+                    ? "Experiment Enqueued"
+                    : "Enqueue Experiment"}
+              </Button>
+            </CardFooter>
+          </Card>
+        )}
+
+        {/* 6. Enqueued Experiment & Job Status (Immutable) */}
+        {enqueuedExperiment && (
+          <Card id="enqueued-experiment-card">
+            <CardHeader>
+              <div className="flex items-center space-x-2">
+                <CheckCircle2 className="h-5 w-5 text-emerald-600" />
+                <CardTitle className="text-lg">
+                  6. Enqueued Experiment & Job Status
+                </CardTitle>
+              </div>
+              <CardDescription>
+                Immutable experiment registration and single-slot job queue record
+              </CardDescription>
+            </CardHeader>
+            <CardContent className="space-y-4">
+              <div className="grid gap-3 sm:grid-cols-3">
+                <div className="rounded border bg-white p-3">
+                  <div className="text-[11px] text-slate-500">Experiment ID</div>
+                  <div
+                    id="enqueued-experiment-id"
+                    className="truncate font-mono text-xs font-semibold text-slate-800"
+                  >
+                    {enqueuedExperiment.experimentId}
+                  </div>
+                </div>
+                <div className="rounded border bg-white p-3">
+                  <div className="text-[11px] text-slate-500">
+                    Primary Metric (Frozen)
+                  </div>
+                  <div
+                    id="enqueued-primary-metric"
+                    className="text-base font-bold text-slate-900"
+                  >
+                    {enqueuedExperiment.primaryMetric}
+                  </div>
+                </div>
+                <div className="rounded border bg-white p-3">
+                  <div className="text-[11px] text-slate-500">
+                    Model Seed (Frozen)
+                  </div>
+                  <div
+                    id="enqueued-model-seed"
+                    className="text-base font-bold font-mono text-slate-900"
+                  >
+                    {enqueuedExperiment.modelSeed}
+                  </div>
+                </div>
+              </div>
+
+              <div className="grid gap-3 sm:grid-cols-2">
+                <div className="rounded border bg-white p-3">
+                  <div className="text-[11px] text-slate-500">Job ID</div>
+                  <div
+                    id="enqueued-job-id"
+                    className="truncate font-mono text-xs font-semibold text-slate-800"
+                  >
+                    {enqueuedExperiment.job.job_id}
+                  </div>
+                </div>
+                <div className="rounded border bg-white p-3">
+                  <div className="text-[11px] text-slate-500">Job State</div>
+                  <div className="flex items-center space-x-2 mt-1">
+                    <Badge
+                      id="enqueued-job-state"
+                      variant={
+                        enqueuedExperiment.job.state === "queued"
+                          ? "secondary"
+                          : "default"
+                      }
+                    >
+                      {enqueuedExperiment.job.state}
+                    </Badge>
+                    <span
+                      id="enqueued-job-stage"
+                      className="text-xs font-mono text-slate-500"
+                    >
+                      stage: {enqueuedExperiment.job.stage}
+                    </span>
+                  </div>
+                </div>
+              </div>
+
+              {health && health.worker !== "available" && (
+                <div
+                  id="job-worker-offline-note"
+                  className="rounded-md border border-amber-200 bg-amber-50/60 p-3 text-xs text-amber-900"
+                >
+                  Worker is offline ({health.worker}). Job will remain in "
+                  {enqueuedExperiment.job.state}" state until an application worker
+                  process is running. No ETA or artificial progress is fabricated.
+                </div>
+              )}
+
+              <div
+                id="immutability-notice"
+                className="text-[11px] text-slate-500 italic"
+              >
+                Experiment parameters are frozen on the server. Modifying form controls
+                will not alter this enqueued experiment.
               </div>
             </CardContent>
           </Card>
