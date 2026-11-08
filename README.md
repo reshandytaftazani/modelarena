@@ -155,10 +155,13 @@ Day 1 developer setup was verified on Windows PowerShell with Python 3.12.15, uv
 uv python install 3.12.15
 uv sync --locked
 uv run --locked python -c "import fastapi, sklearn, torch, mlflow; print(torch.__version__); assert torch.version.cuda is None"
-uv run --locked pytest -q
+# Historical single-process regression command; superseded by the two-path protocol below.
+# uv run --locked pytest -q
 uv run --locked python -m scripts.profile_hardware
 npm.cmd ci --ignore-scripts
 ```
+
+Admission tests must run in separate pytest processes because the no_ml assertion depends on modules already loaded. See docs/VALIDATION.md for commands, results and known failures.
 
 The root npm manifest locks the toolchain only; no frontend exists yet. `npm --prefix apps/web ci` becomes applicable on Day 22. Python dependencies use exact direct pins and the transitive `uv.lock`; torch comes from the explicit [CPU wheel index](https://docs.astral.sh/uv/guides/integration/pytorch/).
 

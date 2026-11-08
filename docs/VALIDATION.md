@@ -3586,7 +3586,7 @@ The original strict temporal timestamp assertions were flaky because this Window
 - Ketergantungan Day 22 pada D21 diganti menjadi D13 saja.
 - Tinjau ulang G3 saat UI dasar (Day 22-24: upload, konfigurasi eksperimen, monitoring job) berjalan end-to-end. Saat itu owner memilih jalur penuh atau jalur bukti yang lebih ringan; jalur ringan melonggarkan gate 1 dan harus disetujui owner secara eksplisit.
 
-## W2 — 2026-11-07
+## W2 — 2026-11-07 (historical; superseded by W3 below)
 
 Owner approved the W1 table and synthetic same-database collector fixture. W2 is **blocked, review pending**. The application path was decoupled; collector admission remains required. Before any G3 collector batch while application jobs exist, re-couple application jobs to admission or prove them idle under a written procedure.
 
@@ -3654,4 +3654,8 @@ Penyebab: Marker tidak muncul; subprocess memakai CLI collector tetapi stderr di
 
 **Kelompok C:** tidak ada kegagalan Jalur 2; `test_worker_interpreter_is_in_exact_job_before_go` dijalankan di Jalur 1 bersama seluruh `test_process_job.py` dan lulus di invocation 118 passed. Owner sebelumnya melaporkan 5/5 lulus sendiri; kegagalan baseline penuh lama belum diklasifikasikan. Tidak ada nama gagal Jalur 2 di luar 33 kasus di atas.
 
-W2 memenuhi syarat owner untuk **siap direview** berdasarkan dua jalur ini; ini bukan penerimaan W3 maupun kelulusan G3. Status blocked pada entri sebelumnya bersifat historis. Risiko: Jalur 1 invocation pertama mengalami sampel sedikit di bawah cadangan 4 GiB; tidak ada hasil tes gagal di invocation tersebut.
+Historical pre-W3 status: W2 memenuhi syarat owner untuk **siap direview** berdasarkan dua jalur ini; ini bukan penerimaan W3 maupun kelulusan G3. Status blocked pada entri sebelumnya bersifat historis. Risiko: Jalur 1 invocation pertama mengalami sampel sedikit di bawah cadangan 4 GiB; tidak ada hasil tes gagal di invocation tersebut.
+
+## W3 — 2026-11-08
+
+Owner-confirmed independent verdict: **D21-W ACCEPT**, commit `059f18d`; tags `w2-base` / `w2-pre-review` / `w2-accepted`. Two non-blocking notes: the `sys.settrace` scaffold in `tests/integration/test_worker_spawn.py` around line 230; missing stderr for the two inferred known-failures register entries (`test_parent_death_after_permit_blocks_concurrent_restarts` and `test_collector_admission_blocks_supervisor_through_real_cli`), whose direct causes remain inferred. Application worker is decoupled from host admission; collector/benchmark remain fail-closed, G3 stays frozen and production stays `PRODUCTION_UNQUALIFIED`. BT documentation checks only; product tests not run.
