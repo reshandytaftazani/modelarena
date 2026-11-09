@@ -280,13 +280,17 @@ def test_known_private_partition_split_final_and_report_copies_are_removed(tmp_p
                  tmp_path / 'datasets' / scope_id / 'holdout.csv',
                  tmp_path / 'splits' / f'{split_id}.json',
                  tmp_path / 'final' / scope_id / 'model.bin',
+                 tmp_path / 'final' / scope_id / attempt_id / 'results.json',
+                 tmp_path / 'final' / scope_id / f'staging-{attempt_id}' / 'results.json',
                  tmp_path / 'reports' / f'{experiment_id}.zip',
                  tmp_path / 'results' / attempt_id / 'result.json',
                  tmp_path / 'results' / f'staging-{attempt_id}' / 'result.json',
                  tmp_path / 'jobs' / attempt_id / 'staging' / 'temporary.csv']
         for path in paths:
             path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_bytes(b'private fixture')
+            path.write_bytes(b'{"regression_residuals":[[1.0,0.5]]}' if path.name == 'results.json'
+                             else b'private fixture')
         response = client.request('DELETE', f'/api/v1/datasets/{dataset_id}', json={'acknowledge': True})
         assert response.status_code == 202 and not response.json()['file_cleanup_failed']
+        assert response.json()['state'] == 'deletion_pending'
         assert all(not path.exists() for path in paths)

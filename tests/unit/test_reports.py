@@ -54,7 +54,7 @@ def _create_cv_attempt(repo: JobRepository, prepared, run, candidate_family="dum
             "fit_seconds": 0.05,
             "score_seconds": 0.01,
             "metrics": {
-                "task": "binary_classification",
+                "task": prepared.context.training.config.task.value,
                 "sample_count": len(prepared.context.split.folds[i].validation_row_ids),
                 "metrics": [{"name": primary_metric, "value": 0.85}],
             },
@@ -112,7 +112,7 @@ def _create_cv_attempt(repo: JobRepository, prepared, run, candidate_family="dum
     return staged
 
 
-def _create_final_bundle(repo: JobRepository, prepared, candidate_family="dummy"):
+def _create_final_bundle(repo: JobRepository, prepared, candidate_family="dummy", residuals=None):
     """Create and publish a verified finalization bundle."""
     with repo._connection() as db:
         config_row = db.execute(
@@ -128,8 +128,10 @@ def _create_final_bundle(repo: JobRepository, prepared, candidate_family="dummy"
 
     scope_id = config_row["scope_id"]
     candidate_id = cand_row["candidate_id"]
+    task = prepared.context.training.config.task
+    metric = "f1" if task == TaskType.BINARY_CLASSIFICATION else "rmse"
     digest = compute_candidate_digest(
-        candidate_id, candidate_family, config_row["manifest_sha256"], cand_row["config_sha256"], "f1", 0.85, 42
+        candidate_id, candidate_family, config_row["manifest_sha256"], cand_row["config_sha256"], metric, 0.85, 42
     )
 
     selection, job = reserve(repo, prepared.experiment_id, candidate_id, digest, True)
@@ -149,10 +151,10 @@ def _create_final_bundle(repo: JobRepository, prepared, candidate_family="dummy"
         "candidate_id": candidate_id,
         "candidate_digest": digest,
         "evidence_sha256": fin_row["evidence_sha256"],
-        "task": TaskType.BINARY_CLASSIFICATION.value,
-        "primary_metric": "f1",
+        "task": task.value,
+        "primary_metric": metric,
         "metrics": {
-            "task": TaskType.BINARY_CLASSIFICATION.value,
+            "task": task.value,
             "sample_count": 20,
             "metrics": [
                 {"name": "f1", "value": 0.91, "reason": None},
@@ -164,6 +166,8 @@ def _create_final_bundle(repo: JobRepository, prepared, candidate_family="dummy"
         "evaluation_seconds": 0.04,
         "evaluated_at": "2026-11-01T03:00:00Z",
     }
+    if residuals is not None:
+        final_result_payload["regression_residuals"] = residuals
 
     final_dir, manifest_sha = stage_final_bundle(
         home, selection.finalization_id, scope_id, attempt_id, candidate_id, final_result_payload
@@ -180,6 +184,27 @@ def _create_final_bundle(repo: JobRepository, prepared, candidate_family="dummy"
         )
 
     return selection, final_dir
+
+
+@pytest.mark.parametrize("residuals", [None, [[1.25, -0.5], [2.0, 3.0]]])
+def test_regression_report_uses_persisted_sample_or_marks_legacy(tmp_path, residuals):
+    repo, prepared, run, _ = prepared_fixture(tmp_path, TaskType.REGRESSION)
+    _create_cv_attempt(repo, prepared, run)
+    _create_final_bundle(repo, prepared, residuals=residuals)
+    with patch("ml.evaluation.finalize.read_holdout", side_effect=AssertionError("holdout read")), \
+         patch("ml.evaluation.finalize.score_holdout", side_effect=AssertionError("score")), \
+         patch("ml.training.refit.refit_selected", side_effect=AssertionError("refit")):
+        verified = verify_report_zip(build_report(repo, prepared.experiment_id))
+    result = verified["metrics"]["final_evaluation"]["result"]
+    if residuals is None:
+        assert "regression_residuals" not in result
+        assert "not recorded" in verified["html"]
+        assert verified["metrics"]["final_evaluation"]["residual_disclosure"] == "not recorded"
+    else:
+        assert result["regression_residuals"] == residuals
+        assert "1.25" in verified["html"] and "-0.5" in verified["html"]
+        assert "full holdout" in verified["html"]
+        assert "full holdout" in verified["metrics"]["final_evaluation"]["residual_disclosure"]
 
 
 def test_build_report_cv_only(tmp_path):

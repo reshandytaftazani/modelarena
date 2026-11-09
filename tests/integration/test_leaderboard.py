@@ -8,7 +8,7 @@ from fastapi.testclient import TestClient
 
 from apps.api.database.repository import JobRepository, NotFoundError
 from apps.api.main import create_app
-from apps.api.services.leaderboard import get_leaderboard
+from apps.api.services.leaderboard import get_candidate, get_leaderboard
 from apps.api.workers.supervisor import WorkerSupervisor
 from ml.contracts import TaskType
 from tests.integration.test_classical_suite import prepared_fixture
@@ -57,6 +57,22 @@ def test_cv_leaderboard_reads_only_published_results(tmp_path):
 def test_unknown_experiment_is_not_an_empty_leaderboard(tmp_path):
     with pytest.raises(NotFoundError):
         get_leaderboard(JobRepository(tmp_path / "metadata.sqlite3"), "unknown")
+
+
+@pytest.mark.parametrize("status,eligible,score", [("failed", True, 1.0), ("completed", False, 1.0),
+                                                    ("completed", True, None), ("completed", True, float("nan"))])
+def test_candidate_digest_null_for_ineligible_candidate(tmp_path, monkeypatch, status, eligible, score):
+    repo, prepared, _, job = prepared_fixture(tmp_path, TaskType.REGRESSION)
+    with repo._transaction() as db:
+        db.execute("UPDATE jobs SET state='completed' WHERE job_id=?", (job.job_id,))
+        db.execute("INSERT INTO candidates(candidate_id,experiment_id,job_id,attempt_id,family,status,config_sha256) "
+                   "VALUES(?,?,?,?,?,?,?)", ("candidate", prepared.experiment_id, job.job_id, "attempt", "dummy", status, "hash"))
+    monkeypatch.setattr(repo, "read_published_results", lambda _: {"candidates": [
+        {"family": "dummy", "eligible": eligible, "summary": [{"name": "rmse", "mean": score}]}]})
+    monkeypatch.setattr(repo, "reserve_finalization", lambda *a, **k: pytest.fail("GET reserved holdout"))
+    assert get_candidate(repo, "candidate")["candidate_digest"] is None
+    with repo._connection() as db:
+        assert db.execute("SELECT count(*) FROM finalizations").fetchone()[0] == 0
 
 
 def test_failed_or_incomplete_jobs_do_not_supply_results(tmp_path):

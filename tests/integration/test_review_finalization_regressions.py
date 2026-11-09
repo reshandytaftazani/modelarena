@@ -132,6 +132,77 @@ def claim_finalization(repo, job):
     return owner, claimed
 
 
+@pytest.mark.parametrize("sample", [None, [[1.25, -0.5], [2.0, 3.0]]])
+def test_final_result_legacy_and_sample_publication(reservation, sample):
+    from apps.api.database.repository import NotFoundError
+    from apps.api.services.finalization import get_finalization_status
+    from ml.evaluation.finalize import stage_final_bundle
+
+    repo, prepared, _, selection, job, _ = reservation
+    owner, claimed = claim_finalization(repo, job)
+    capability = start_evaluation(repo, selection.finalization_id, selection.candidate_digest,
+                                  owner=owner, job_id=job.job_id, attempt_id=claimed.attempt_id)
+    repo.consume_holdout_authorization(capability)
+    payload = {"finalization_id": selection.finalization_id, "scope_id": selection.scope_id,
+               "candidate_id": selection.candidate_id, "candidate_digest": selection.candidate_digest,
+               "task": "regression", "primary_metric": "rmse", "metrics": {"task": "regression", "metrics": []},
+               "evaluation_seconds": 0.1, "evaluated_at": "now"}
+    if sample is not None:
+        payload["regression_residuals"] = sample
+    folder, checksum = stage_final_bundle(repo.path.parent, selection.finalization_id, selection.scope_id,
+                                          claimed.attempt_id, selection.candidate_id, payload)
+    assert get_finalization_status(repo, prepared.experiment_id)["result"] is None
+    with pytest.raises(NotFoundError):
+        repo.read_published_final_result(selection.scope_id)
+    repo.publish_finalization(owner, job.job_id, claimed.attempt_id, selection.finalization_id,
+                              str(folder), checksum)
+    assert repo.read_published_final_result(selection.scope_id) == payload
+    assert get_finalization_status(repo, prepared.experiment_id)["result"] == payload
+
+
+@pytest.mark.parametrize("sample", [[[True, 1]], [[1, "2"]], [[1]], [[1, 2, 3]], [[1, 2]] * 2001])
+def test_invalid_residual_sample_cannot_publish(reservation, sample):
+    from ml.evaluation.finalize import stage_final_bundle
+
+    repo, _, _, selection, job, _ = reservation
+    owner, claimed = claim_finalization(repo, job)
+    capability = start_evaluation(repo, selection.finalization_id, selection.candidate_digest,
+                                  owner=owner, job_id=job.job_id, attempt_id=claimed.attempt_id)
+    repo.consume_holdout_authorization(capability)
+    payload = {"finalization_id": selection.finalization_id, "scope_id": selection.scope_id,
+               "candidate_id": selection.candidate_id, "candidate_digest": selection.candidate_digest,
+               "task": "regression", "primary_metric": "rmse", "metrics": {"task": "regression", "metrics": []},
+               "evaluation_seconds": 0.1, "evaluated_at": "now", "regression_residuals": sample}
+    folder, checksum = stage_final_bundle(repo.path.parent, selection.finalization_id, selection.scope_id,
+                                          claimed.attempt_id, selection.candidate_id, payload)
+    with pytest.raises(ValueError, match="schema or identity"):
+        repo.publish_finalization(owner, job.job_id, claimed.attempt_id, selection.finalization_id,
+                                  str(folder), checksum)
+    assert repo.get_finalization(selection.scope_id)["state"] == "evaluating"
+
+
+@pytest.mark.parametrize("task,sample", [("regression", [[float("inf"), 2]]),
+                                         ("regression", [[1, float("nan")]]),
+                                         ("binary_classification", [[1, 2]])])
+def test_nonfinite_or_classification_residual_payload_is_invalid(task, sample):
+    from ml.evaluation.finalize import validate_final_result_payload
+    payload = {"finalization_id": "f", "scope_id": "s", "candidate_id": "c", "task": task,
+               "primary_metric": "rmse", "metrics": {"task": task, "metrics": []},
+               "evaluation_seconds": 0.1, "evaluated_at": "now", "regression_residuals": sample}
+    assert not validate_final_result_payload(payload)
+
+
+@pytest.mark.parametrize("state", ["reserved", "refitting", "evaluating", "locked_failed"])
+def test_unpublished_states_do_not_disclose_final_result(reservation, state):
+    from apps.api.services.finalization import get_finalization_status
+    repo, prepared, _, selection, _, _ = reservation
+    with repo._transaction() as db:
+        db.execute("UPDATE finalizations SET state=? WHERE finalization_id=?", (state, selection.finalization_id))
+    status = get_finalization_status(repo, prepared.experiment_id)
+    assert status["state"] == state
+    assert status["result"] is None
+
+
 def test_evaluation_is_bound_and_single_use(reservation):
     repo, _, _, selection, job, _ = reservation
     owner, claimed = claim_finalization(repo, job)

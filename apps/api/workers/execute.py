@@ -275,7 +275,7 @@ def child_main(
                     return
                 eval_start = perf_counter()
                 task = plan.selection.task
-                bundle = score_holdout(model, holdout_view, task)
+                bundle, residuals = score_holdout(model, holdout_view, task)
                 eval_seconds = perf_counter() - eval_start
                 now = _now()
                 result_payload = {
@@ -293,6 +293,8 @@ def child_main(
                     "epoch_budget": plan.epoch_budget,
                     "evidence_sha256": plan.evidence_sha256,
                 }
+                if residuals is not None:
+                    result_payload["regression_residuals"] = residuals
                 final_path, manifest_sha = stage_final_bundle(
                     child_repo.path.parent, fin["finalization_id"], fin["scope_id"],
                     capability.attempt_id, fin["candidate_id"], result_payload,

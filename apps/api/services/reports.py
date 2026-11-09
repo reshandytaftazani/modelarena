@@ -476,6 +476,17 @@ def generate_report_html(
 
         cm = f_metrics_bundle.get("confusion_matrix")
         cm_html = _render_confusion_matrix_html(cm) if cm else ""
+        residual_html = ""
+        if f_res.get("task") == "regression":
+            residuals = f_res.get("regression_residuals")
+            if residuals is None:
+                residual_html = "<h3>Regression residuals</h3><p>not recorded</p>"
+            else:
+                rows = "".join(f"<tr><td>{_h(pair[0])}</td><td>{_h(pair[1])}</td></tr>" for pair in residuals)
+                residual_html = ("<h3>Regression residuals</h3><p>Scalar metrics cover the full holdout; "
+                                 "these are a deterministic display sample of at most 2,000 pairs. "
+                                 "Residual = truth - prediction.</p><table><thead><tr><th>Prediction</th>"
+                                 "<th>Residual</th></tr></thead><tbody>" + rows + "</tbody></table>")
 
         final_section = f"""
         <div class="card">
@@ -506,6 +517,7 @@ def generate_report_html(
             </tbody>
           </table>
           {cm_html}
+          {residual_html}
         </div>
         """
     else:
@@ -931,6 +943,12 @@ def build_report(
             "epoch_budget": fin.get("epoch_budget"),
             "result": final_payload,
         }
+        if final_payload.get("task") == "regression":
+            final_info["residual_disclosure"] = (
+                "Scalar metrics cover the full holdout; regression residuals are a deterministic "
+                "display sample of at most 2,000 prediction/residual pairs, residual = truth - prediction."
+                if "regression_residuals" in final_payload else "not recorded"
+            )
 
     report_html = generate_report_html(experiment_info, cv_payload, final_info, audit_events, curves_data)
     html_bytes = report_html.encode("utf-8")

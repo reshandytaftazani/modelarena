@@ -4,6 +4,7 @@ from dataclasses import dataclass
 import math
 
 from apps.api.database.repository import ConflictError, JobRepository, NotFoundError
+from apps.api.services.finalization import compute_candidate_digest
 
 
 def _ensure_available(repository: JobRepository, experiment_id: str) -> None:
@@ -98,7 +99,11 @@ def get_leaderboard(repository: JobRepository, experiment_id: str) -> Leaderboar
 def get_candidate(repository: JobRepository, candidate_id: str) -> dict:
     """Return only the named candidate's CV data from a verified bundle."""
     with repository._connection() as db:
-        row = db.execute("SELECT c.job_id,c.family,c.experiment_id,c.config_sha256 FROM candidates c JOIN jobs j ON j.job_id=c.job_id "
+        row = db.execute("SELECT c.job_id,c.family,c.experiment_id,c.config_sha256,c.status,e.primary_metric,s.manifest_sha256 "
+                         "FROM candidates c JOIN jobs j ON j.job_id=c.job_id "
+                         "JOIN experiments e ON e.experiment_id=c.experiment_id "
+                         "JOIN configurations cfg ON cfg.configuration_id=e.configuration_id "
+                         "JOIN splits s ON s.split_id=cfg.split_id "
                          "WHERE c.candidate_id=? AND j.state='completed'", (candidate_id,)).fetchone()
     if row is None:
         raise NotFoundError("Candidate not found")
@@ -111,5 +116,14 @@ def get_candidate(repository: JobRepository, candidate_id: str) -> dict:
     matches = [candidate for candidate in payload["candidates"] if candidate["family"] == row["family"]]
     if len(matches) != 1:
         raise ValueError("Published candidate does not match metadata")
+    candidate = matches[0]
+    score = next((s["mean"] for s in candidate.get("summary", [])
+                    if s.get("name") == row["primary_metric"]), None)
+    digest = None
+    if row["status"] == "completed" and candidate.get("eligible") and score is not None and math.isfinite(score):
+        digest = compute_candidate_digest(candidate_id, row["family"], row["manifest_sha256"],
+                                          row["config_sha256"], row["primary_metric"], score,
+                                          candidate.get("model_seed", 42))
     _ensure_available(repository, row["experiment_id"])
-    return {"candidate_id": candidate_id, "config_sha256": row["config_sha256"], **matches[0]}
+    return {"candidate_id": candidate_id, "config_sha256": row["config_sha256"], **candidate,
+            "candidate_digest": digest}

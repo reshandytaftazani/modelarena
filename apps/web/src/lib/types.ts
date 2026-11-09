@@ -235,6 +235,7 @@ export interface OofDiagnostics {
 
 export interface CandidateResponse {
   candidate_id: string;
+  candidate_digest: string | null;
   task: TaskType;
   family: string;
   model_seed: number;

@@ -74,6 +74,7 @@ class ExperimentResponse(BaseModel):
 
 class CandidateResponse(BaseModel):
     candidate_id: str
+    candidate_digest: str | None
     task: TaskType
     family: str
     model_seed: int

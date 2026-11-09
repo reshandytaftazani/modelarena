@@ -7,6 +7,7 @@ complete result. No finalization worker is connected to this reader yet.
 from dataclasses import dataclass, field
 import hashlib
 import json
+import math
 import os
 from pathlib import Path
 
@@ -20,7 +21,7 @@ from ml.contracts import DatasetConfig, FeatureValue, HoldoutCapability, MetricB
 from ml.data.csv_io import ValidatedDataset
 from ml.data.splits import parse_manifest
 from ml.data.validation import configure_dataset
-from ml.evaluation.metrics import score_predictions
+from ml.evaluation.metrics import _sample_indices, score_predictions
 from ml.tracking.manifest import canonical_bytes, digest_bytes
 
 
@@ -83,7 +84,7 @@ def read_holdout(repository: JobRepository, capability: HoldoutCapability) -> Ho
                        configured.targets[offset:], configured.label_mapping)
 
 
-def score_holdout(model, view: HoldoutView, task: TaskType) -> MetricBundle:
+def score_holdout(model, view: HoldoutView, task: TaskType) -> tuple[MetricBundle, list[list[float]] | None]:
     """Score the frozen model once on holdout records, using fixed probability threshold for classification."""
     training_view = TrainingView(view.config, view.row_ids, view.rows, view.targets, view.label_mapping)
     dtype = np.float32 if model.plan.epoch_budget else np.float64
@@ -104,7 +105,7 @@ def score_holdout(model, view: HoldoutView, task: TaskType) -> MetricBundle:
             else:
                 predictions = model.model.predict(encoded)
                 probabilities = None
-        return score_predictions(task, y_true, predictions, probabilities)
+        return score_predictions(task, y_true, predictions, probabilities), None
     else:
         if model.plan.epoch_budget is not None:
             model.model.eval()
@@ -114,7 +115,10 @@ def score_holdout(model, view: HoldoutView, task: TaskType) -> MetricBundle:
                 predictions = logits.cpu().numpy()
         else:
             predictions = model.model.predict(encoded)
-        return score_predictions(task, y_true, predictions)
+        metrics = score_predictions(task, y_true, predictions)
+        pairs = [[float(predictions[i]), float(y_true[i]) - float(predictions[i])]
+                 for i in _sample_indices(len(predictions), 2000)]
+        return metrics, pairs
 
 
 def stage_final_bundle(home: Path, finalization_id: str, scope_id: str, attempt_id: str,
@@ -193,6 +197,15 @@ def validate_final_result_payload(payload: object, expected: object = None) -> b
         return False
     if not isinstance(metrics.get("metrics"), (list, tuple)):
         return False
+
+    if "regression_residuals" in payload:
+        pairs = payload["regression_residuals"]
+        if task_val != TaskType.REGRESSION.value or not isinstance(pairs, list) or len(pairs) > 2000:
+            return False
+        if any(not isinstance(pair, list) or len(pair) != 2 or
+               any(type(value) not in (int, float) or not math.isfinite(value) for value in pair)
+               for pair in pairs):
+            return False
 
     if expected is not None:
         exp_dict = dict(expected) if hasattr(expected, "keys") else expected.__dict__ if hasattr(expected, "__dict__") else {}

@@ -195,6 +195,8 @@ def test_queued_upload_can_be_loaded_by_separate_worker_after_reopening_store(tm
         assert ranking['job_id'] == job_id and len(ranking['ranked']) == 5
         candidate = client.get(f"/api/v1/candidates/{ranking['ranked'][0]['candidate_id']}")
         assert candidate.status_code == 200
+        assert len(candidate.json()['candidate_digest']) == 64
+        assert all('candidate_digest' not in entry for entry in ranking['ranked'] + ranking['unranked'])
         assert candidate.json()['diagnostics']['partition'] == 'out_of_fold_training'
         assert 'bundle_path' not in candidate.text
         with repo._connection() as db:

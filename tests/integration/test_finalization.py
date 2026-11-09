@@ -27,6 +27,52 @@ def test_probe_worker_must_not_claim_finalization(reservation):
     assert repo.get_job(job.job_id).state == "queued"
 
 
+@pytest.mark.parametrize("size", [5, 2101])
+def test_regression_residual_sample_uses_one_prediction_and_full_metrics(tmp_path, size):
+    from types import SimpleNamespace
+    import numpy as np
+    from ml.evaluation.finalize import HoldoutView, score_holdout
+
+    _, prepared, _, _ = prepared_fixture(tmp_path, TaskType.REGRESSION)
+    predictions = np.arange(size, dtype=float) / 2
+    truth = np.arange(size, dtype=float)
+    class Predictor:
+        calls = 0
+        def predict(self, encoded):
+            self.calls += 1
+            return predictions
+    predictor = Predictor()
+    preprocessor = SimpleNamespace(transform=lambda view, dtype: np.zeros((size, 1), dtype=dtype))
+    model = SimpleNamespace(plan=SimpleNamespace(epoch_budget=None), preprocessor=preprocessor, model=predictor)
+    view = HoldoutView(prepared.context.training.config, tuple(range(size)),
+                       (prepared.context.training.rows[0],) * size,
+                       tuple(truth), ())
+    metrics, pairs = score_holdout(model, view, TaskType.REGRESSION)
+    indices = list(range(size)) if size <= 2000 else [i * (size - 1) // 1999 for i in range(2000)]
+    assert predictor.calls == 1
+    assert pairs == [[float(predictions[i]), float(truth[i] - predictions[i])] for i in indices]
+    assert metrics.sample_count == size
+    assert metrics.get("mae").value == pytest.approx(float(np.mean(truth - predictions)))
+
+
+def test_classification_scoring_keeps_confusion_matrix_without_residuals(tmp_path):
+    from types import SimpleNamespace
+    import numpy as np
+    from ml.evaluation.finalize import HoldoutView, score_holdout
+
+    _, prepared, _, _ = prepared_fixture(tmp_path, TaskType.BINARY_CLASSIFICATION)
+    class Predictor:
+        def predict_proba(self, encoded):
+            return np.array([[0.8, 0.2], [0.1, 0.9]])
+    model = SimpleNamespace(plan=SimpleNamespace(epoch_budget=None), model=Predictor(),
+                            preprocessor=SimpleNamespace(transform=lambda view, dtype: np.zeros((2, 1), dtype=dtype)))
+    view = HoldoutView(prepared.context.training.config, (0, 1),
+                       prepared.context.training.rows[:2], (0, 1), prepared.context.training.label_mapping)
+    metrics, pairs = score_holdout(model, view, TaskType.BINARY_CLASSIFICATION)
+    assert metrics.confusion_matrix == ((1, 0), (0, 1))
+    assert pairs is None
+
+
 @pytest.mark.parametrize("publication", [None, {}])
 def test_generic_completion_cannot_publish_a_finalization_without_a_bundle(reservation, publication):
     repo, _, _, selection, job, _ = reservation
@@ -480,6 +526,26 @@ def test_production_finalization_worker_evaluates_and_publishes_once_with_repeat
     from tests.integration.test_retention import TOKEN
 
     repo, prepared, run, cand_id, digest, scope_id = _run_fixture_cv(tmp_path)
+    from apps.api.services.leaderboard import get_candidate
+    from pathlib import Path
+    original_open = Path.open
+    def guarded_open(path, *args, **kwargs):
+        if path.name == "holdout.json":
+            pytest.fail("GET candidate opened holdout")
+        return original_open(path, *args, **kwargs)
+    with patch.object(Path, "open", guarded_open), \
+         patch.object(repo, "reserve_finalization", side_effect=AssertionError("GET reserved")), \
+         patch("ml.evaluation.finalize.read_holdout", side_effect=AssertionError("GET read holdout")), \
+         patch("ml.evaluation.finalize.score_holdout", side_effect=AssertionError("GET scored")), \
+         patch("ml.training.refit.refit_selected", side_effect=AssertionError("GET refit")):
+        assert get_candidate(repo, cand_id)["candidate_digest"] == digest
+        with TestClient(create_app(repo, session_token=TOKEN), base_url="http://localhost:8000",
+                        headers={"X-ModelArena-Token": TOKEN}) as candidate_client:
+            candidate_response = candidate_client.get(f"/api/v1/candidates/{cand_id}")
+            assert candidate_response.status_code == 200
+            assert candidate_response.json()["candidate_digest"] == digest
+    with repo._connection() as db:
+        assert db.execute("SELECT count(*) FROM finalizations").fetchone()[0] == 0
     selection, job = reserve(repo, prepared.experiment_id, cand_id, digest, acknowledge=True)
     assert job is not None and job.kind == "finalization"
     assert repo.get_finalization(scope_id)["state"] == "refitting"
@@ -494,6 +560,13 @@ def test_production_finalization_worker_evaluates_and_publishes_once_with_repeat
     assert status["result"] is not None
     assert "metrics" in status["result"]
     assert status["result"]["metrics"]["task"] == "regression"
+    pairs = status["result"]["regression_residuals"]
+    assert len(pairs) == len(prepared.context.split.holdout_row_ids)
+    assert all(len(pair) == 2 for pair in pairs)
+    prediction = sum(prepared.context.training.targets) / len(prepared.context.training.targets)
+    for pair, row_id in zip(pairs, prepared.context.split.holdout_row_ids, strict=True):
+        assert pair == pytest.approx([prediction, row_id * 1.5 - prediction])
+    assert pairs == repo.read_published_final_result(scope_id)["regression_residuals"]
 
     with repo._connection() as db:
         used = db.execute("SELECT used FROM evaluation_authorizations WHERE finalization_id=?",
