@@ -3659,3 +3659,43 @@ Historical pre-W3 status: W2 memenuhi syarat owner untuk **siap direview** berda
 ## W3 — 2026-11-08
 
 Owner-confirmed independent verdict: **D21-W ACCEPT**, commit `059f18d`; tags `w2-base` / `w2-pre-review` / `w2-accepted`. Two non-blocking notes: the `sys.settrace` scaffold in `tests/integration/test_worker_spawn.py` around line 230; missing stderr for the two inferred known-failures register entries (`test_parent_death_after_permit_blocks_concurrent_restarts` and `test_collector_admission_blocks_supervisor_through_real_cli`), whose direct causes remain inferred. Application worker is decoupled from host admission; collector/benchmark remain fail-closed, G3 stays frozen and production stays `PRODUCTION_UNQUALIFIED`. BT documentation checks only; product tests not run.
+
+## Day 23b Job Monitoring E2E Verification — 2026-11-09
+
+**Status: D23b COMPLETE and VERIFIED.**
+
+- **Implementation:** Persistent stage/fold/units progress polling (non-terminal only, single in-flight request, unmount/error disconnect stop), persistent cancel (`POST /jobs/{id}/cancel` strictly empty body), retry (`POST /jobs/{id}/retry` with stable idempotency key ref), honest worker states (`queued`, `running`, `completed`, `failed`, `interrupted`), safe_error display verbatim without fabricated text, and view reconstruction across page refresh with token in memory only.
+- **Verification Commands & Results:**
+  - Build: `npm --prefix apps/web run build` passed (4.98s).
+  - Mocked monitoring suite (`monitor.spec.ts` M1-M5): 5/5 passed.
+  - Real worker suite (`monitor.spec.ts` R1-R3) with real background runner (`apps.api.workers.runner`):
+    - R1: passed (measured runtime 55.5s–64.4s).
+    - R2: passed (measured runtime 37.9s–40.3s).
+    - R3: passed (measured runtime 11.6s–17.9s).
+  - Consecutive full runs by owner: `monitor.spec.ts` passed 8/8 three consecutive times (run 1: 2.4m, run 2: 2.2m, run 3: 2.2m).
+  - Regression check: `jobs.spec.ts` passed 10/10 (33.7s); `upload.spec.ts` passed 7/7 (24.9s).
+  - Memory bounds: tested with available RAM between 6.35 GiB and 7.87 GiB (precondition $\ge 5.5$ GiB).
+  - RED proofs: (1) removing terminal-state polling stop caused 3 unauthorized polls after completion in R3; (2) sending a JSON body with cancel returned 422 unexpected_body, failing R3 cancel assertion. Both restored and re-verified green.
+  - Isolation: `%LOCALAPPDATA%\ModelArena` file count (14) and max LastWriteTime unchanged.
+  - Cleanup: ports 5173 and 8765 listeners 0; no matching processes.
+
+## Day 23b Review Fix 1 (D23b-fix1) — 2026-11-09
+
+**Status: D23b-fix1 VERIFIED (Review Pending).**
+
+- **Defects Remediated:**
+  - **Defect 1 (Invented configuration after refresh):** Resume reconstruction in `App.tsx` previously substituted fallback seed `42` and primary metric `"(resumed)"`. Fixed to leave un-returned fields as `null` and render explicit text `"Unavailable after refresh"`. Retried resumed jobs preserve the honest unavailable state via state spread. Regression test `(M6)` added in `monitor.spec.ts`.
+  - **Defect 2 (Disconnected state leak on new enqueue):** A previous connection error/disconnection persisted across job boundary in the same page mount, blocking polling of newly enqueued jobs. Fixed in `App.tsx` by clearing `isDisconnected` and `connectionError` in `handleEnqueue` and dataset change. Regression test `(M7)` added in `monitor.spec.ts`.
+- **RED Proofs:**
+  - M6 against original code: failed with `Received: "(resumed)"` on `#enqueued-primary-metric` instead of `"Unavailable after refresh"`.
+  - M7 against original code: failed with `Received: visible` for `#reconnect-alert` (reconnect state leaked to newly enqueued job B, blocking polling).
+- **Verification Results:**
+  - Build: `npm --prefix apps/web run build` passed cleanly (3.50s).
+  - Mocked regression tests: `M6` passed (1.3s), `M7` passed (8.1s).
+  - Full suite consecutive runs (`monitor.spec.ts`, 10/10 tests M1-M7 & R1-R3):
+    - Run 1: 10/10 passed (1.9m) [R1: 57.0s, R2: 23.6s, R3: 11.2s; RAM: 6.96 GiB].
+    - Run 2: 10/10 passed (1.9m) [R1: 56.0s, R2: 24.6s, R3: 10.9s; RAM: 6.93 GiB].
+    - Run 3: 10/10 passed (1.9m) [R1: 55.9s, R2: 25.5s, R3: 11.0s; RAM: 6.76 GiB].
+  - Regression suites: `jobs.spec.ts` passed 10/10 (20.5s); `upload.spec.ts` passed 7/7 (13.4s).
+  - Isolation: `%LOCALAPPDATA%\ModelArena` file count (14) and max LastWriteTime (2026-11-09T15:18:26.5495546+07:00) strictly identical before and after all test runs.
+  - Cleanup: 0 listeners on ports 5173 and 8765; 0 leftover test/runner processes.

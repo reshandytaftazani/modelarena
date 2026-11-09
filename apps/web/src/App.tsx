@@ -130,7 +130,7 @@ export function App(): React.JSX.Element {
   const [healthLoading, setHealthLoading] = useState<boolean>(false);
   const [healthError, setHealthError] = useState<string | null>(null);
 
-  // Secure URL: scrub ?api= and ?token= parameters after reading into memory
+  // Secure URL: scrub secret ?token= parameter after reading into memory
   useEffect(() => {
     if (typeof window !== "undefined") {
       const params = new URLSearchParams(window.location.search);
@@ -140,8 +140,11 @@ export function App(): React.JSX.Element {
           "API server address must use a valid loopback (http://localhost or http://127.0.0.1).",
         );
       }
-      if (params.has("api") || params.has("token")) {
-        const cleanUrl = window.location.pathname + (window.location.hash || "");
+      if (params.has("token")) {
+        params.delete("token");
+        const newSearch = params.toString() ? `?${params.toString()}` : "";
+        const cleanUrl =
+          window.location.pathname + newSearch + (window.location.hash || "");
         window.history.replaceState({}, document.title, cleanUrl);
       }
     }
@@ -176,10 +179,43 @@ export function App(): React.JSX.Element {
   const [enqueueError, setEnqueueError] = useState<string | null>(null);
   const [enqueuedExperiment, setEnqueuedExperiment] = useState<{
     experimentId: string;
-    primaryMetric: string;
-    modelSeed: number;
+    primaryMetric: string | null;
+    modelSeed: number | null;
     job: JobResponse;
   } | null>(null);
+
+  // Terminal states allowlist from apps/api/workers/control.py:21
+  const TERMINAL_STATES = new Set([
+    "completed",
+    "failed",
+    "cancelled",
+    "interrupted",
+  ]);
+
+  // Job Monitoring State (D23b)
+  const [resumeJobId, setResumeJobId] = useState<string | null>(() => {
+    return parseUrlHash().jobId || null;
+  });
+  const [resumeTokenInput, setResumeTokenInput] = useState<string>("");
+  const [resumeLoading, setResumeLoading] = useState<boolean>(false);
+  const [resumeError, setResumeError] = useState<string | null>(null);
+
+  // Polling & Connection State
+  const [isDisconnected, setIsDisconnected] = useState<boolean>(false);
+  const [connectionError, setConnectionError] = useState<string | null>(null);
+  const [reconnecting, setReconnecting] = useState<boolean>(false);
+  const pollingInFlightRef = useRef<boolean>(false);
+
+  // Cancel State
+  const [cancelInFlight, setCancelInFlight] = useState<boolean>(false);
+  const [cancelError, setCancelError] = useState<string | null>(null);
+  const cancelInFlightRef = useRef<boolean>(false);
+
+  // Retry State
+  const [retryPending, setRetryPending] = useState<boolean>(false);
+  const [retryError, setRetryError] = useState<string | null>(null);
+  const retryInFlightRef = useRef<boolean>(false);
+  const retryIdempotencyKeyRef = useRef<string | null>(null);
 
   // In-flight guard, experiment caching, and idempotency tracking (D23a-fix)
   const inFlightRef = useRef<boolean>(false);
@@ -204,6 +240,291 @@ export function App(): React.JSX.Element {
     configuration && submittedTask && task !== submittedTask,
   );
 
+  // Resume on initial load if token was already provided (e.g. from ?token=)
+  useEffect(() => {
+    const hash = parseUrlHash();
+    if (
+      hash.jobId &&
+      token.trim() &&
+      !enqueuedExperiment &&
+      isValidLoopbackUrl(baseUrl)
+    ) {
+      let active = true;
+      const client = createApiClient({
+        baseUrl,
+        getToken: () => token.trim(),
+      });
+      client
+        .getJob(hash.jobId)
+        .then((job) => {
+          if (active) {
+            setEnqueuedExperiment({
+              experimentId: job.experiment_id,
+              primaryMetric: null,
+              modelSeed: null,
+              job,
+            });
+            setResumeJobId(null);
+            setIsDisconnected(false);
+            setConnectionError(null);
+          }
+        })
+        .catch((err) => {
+          if (active) {
+            setResumeError(
+              err instanceof ApiError
+                ? `Error ${err.status} (${err.code}): ${err.message}`
+                : err instanceof Error
+                  ? err.message
+                  : "Failed to load job from URL hash",
+            );
+          }
+        });
+      client
+        .getHealth()
+        .then((h) => {
+          if (active) setHealth(h);
+        })
+        .catch(() => {});
+      return () => {
+        active = false;
+      };
+    }
+  }, [token, baseUrl]);
+
+  // Polling: only while non-terminal, one request in flight at a time, stop on terminal state, unmount, navigation or fetch error
+  useEffect(() => {
+    if (!enqueuedExperiment?.job) return;
+    const currentJobId = enqueuedExperiment.job.job_id;
+    const currentState = enqueuedExperiment.job.state;
+
+    // Terminal state reached: stop polling
+    if (TERMINAL_STATES.has(currentState)) {
+      return;
+    }
+
+    // Disconnected state: stop polling, wait for manual reconnect
+    if (isDisconnected) {
+      return;
+    }
+
+    if (!token.trim() || !isValidLoopbackUrl(baseUrl)) {
+      return;
+    }
+
+    let isMounted = true;
+    const pollJob = async () => {
+      if (pollingInFlightRef.current || !isMounted) return;
+      pollingInFlightRef.current = true;
+      try {
+        const client = getClient();
+        const updatedJob = await client.getJob(currentJobId);
+        if (!isMounted) return;
+        setEnqueuedExperiment((prev) => {
+          if (!prev || prev.job.job_id !== currentJobId) return prev;
+          return { ...prev, job: updatedJob };
+        });
+      } catch (err) {
+        if (!isMounted) return;
+        setIsDisconnected(true);
+        if (err instanceof ApiError) {
+          setConnectionError(
+            `Error ${err.status} (${err.code}): ${err.message}`,
+          );
+        } else if (err instanceof Error) {
+          setConnectionError(err.message);
+        } else {
+          setConnectionError("Failed to poll job status.");
+        }
+      } finally {
+        pollingInFlightRef.current = false;
+      }
+    };
+
+    const timer = setInterval(pollJob, 1000);
+
+    return () => {
+      isMounted = false;
+      clearInterval(timer);
+    };
+  }, [
+    enqueuedExperiment?.job.job_id,
+    enqueuedExperiment?.job.state,
+    isDisconnected,
+    token,
+    baseUrl,
+  ]);
+
+  const handleResumeMonitoring = async () => {
+    const targetJobId = resumeJobId || parseUrlHash().jobId;
+    if (!targetJobId) return;
+    const tokenToUse = resumeTokenInput.trim() || token.trim();
+    if (!tokenToUse) {
+      setResumeError("Session token is required to resume monitoring.");
+      return;
+    }
+    if (!isValidLoopbackUrl(baseUrl)) {
+      setResumeError(
+        "API server address must use a valid loopback (http://localhost or http://127.0.0.1).",
+      );
+      return;
+    }
+
+    setResumeLoading(true);
+    setResumeError(null);
+
+    try {
+      if (tokenToUse !== token.trim()) {
+        setToken(tokenToUse);
+      }
+      const client = createApiClient({
+        baseUrl,
+        getToken: () => tokenToUse,
+      });
+      const [job, healthRes] = await Promise.all([
+        client.getJob(targetJobId),
+        client.getHealth().catch(() => null),
+      ]);
+      if (healthRes) {
+        setHealth(healthRes);
+      }
+      setEnqueuedExperiment({
+        experimentId: job.experiment_id,
+        primaryMetric: null,
+        modelSeed: null,
+        job,
+      });
+      setResumeJobId(null);
+      setIsDisconnected(false);
+      setConnectionError(null);
+    } catch (err) {
+      if (err instanceof ApiError) {
+        setResumeError(`Error ${err.status} (${err.code}): ${err.message}`);
+      } else if (err instanceof Error) {
+        setResumeError(err.message);
+      } else {
+        setResumeError("Failed to resume job monitoring.");
+      }
+    } finally {
+      setResumeLoading(false);
+    }
+  };
+
+  const handleReconnect = async () => {
+    if (!enqueuedExperiment?.job || reconnecting) return;
+    if (!token.trim() || !isValidLoopbackUrl(baseUrl)) {
+      setConnectionError("Valid loopback URL and session token are required.");
+      return;
+    }
+    setReconnecting(true);
+    try {
+      const client = getClient();
+      const updatedJob = await client.getJob(enqueuedExperiment.job.job_id);
+      setEnqueuedExperiment((prev) =>
+        prev ? { ...prev, job: updatedJob } : null,
+      );
+      setIsDisconnected(false);
+      setConnectionError(null);
+    } catch (err) {
+      if (err instanceof ApiError) {
+        setConnectionError(`Error ${err.status} (${err.code}): ${err.message}`);
+      } else if (err instanceof Error) {
+        setConnectionError(err.message);
+      } else {
+        setConnectionError("Reconnect failed.");
+      }
+    } finally {
+      setReconnecting(false);
+    }
+  };
+
+  const handleCancel = async () => {
+    if (
+      !enqueuedExperiment?.job ||
+      cancelInFlightRef.current ||
+      enqueuedExperiment.job.cancel_requested ||
+      TERMINAL_STATES.has(enqueuedExperiment.job.state)
+    ) {
+      return;
+    }
+    cancelInFlightRef.current = true;
+    setCancelInFlight(true);
+    setCancelError(null);
+
+    try {
+      const client = getClient();
+      const updatedJob = await client.cancelJob(enqueuedExperiment.job.job_id);
+      setEnqueuedExperiment((prev) =>
+        prev ? { ...prev, job: updatedJob } : null,
+      );
+    } catch (err) {
+      if (err instanceof ApiError) {
+        setCancelError(`Error ${err.status} (${err.code}): ${err.message}`);
+      } else if (err instanceof Error) {
+        setCancelError(err.message);
+      } else {
+        setCancelError("Failed to cancel job.");
+      }
+    } finally {
+      cancelInFlightRef.current = false;
+      setCancelInFlight(false);
+    }
+  };
+
+  const canRetry = Boolean(
+    enqueuedExperiment?.job &&
+      enqueuedExperiment.job.kind === "cv" &&
+      ["failed", "interrupted", "cancelled"].includes(
+        enqueuedExperiment.job.state,
+      ),
+  );
+
+  const handleRetry = async () => {
+    if (!enqueuedExperiment?.job || retryInFlightRef.current || !canRetry)
+      return;
+    retryInFlightRef.current = true;
+    setRetryPending(true);
+    setRetryError(null);
+
+    if (!retryIdempotencyKeyRef.current) {
+      retryIdempotencyKeyRef.current = `retry-${enqueuedExperiment.job.job_id}-${Date.now()}-${Math.random().toString(36).substring(2, 9)}`;
+    }
+    const idempotencyKey = retryIdempotencyKeyRef.current;
+
+    try {
+      const client = getClient();
+      const retriedJob = await client.retryJob(
+        enqueuedExperiment.job.job_id,
+        idempotencyKey,
+      );
+      retryIdempotencyKeyRef.current = null;
+      setEnqueuedExperiment((prev) => {
+        if (!prev) return null;
+        return {
+          ...prev,
+          job: retriedJob,
+        };
+      });
+      setIsDisconnected(false);
+      setConnectionError(null);
+      updateUrlHash({
+        jobId: retriedJob.job_id,
+      });
+    } catch (err) {
+      // On failure, keep retryIdempotencyKeyRef.current intact for subsequent retry attempt
+      if (err instanceof ApiError) {
+        setRetryError(`Error ${err.status} (${err.code}): ${err.message}`);
+      } else if (err instanceof Error) {
+        setRetryError(err.message);
+      } else {
+        setRetryError("Failed to retry job.");
+      }
+    } finally {
+      retryInFlightRef.current = false;
+      setRetryPending(false);
+    }
+  };
+
   // Initialize configuration when a new dataset is uploaded
   useEffect(() => {
     if (dataset && dataset.columns.length > 0) {
@@ -225,6 +546,8 @@ export function App(): React.JSX.Element {
       setAcknowledgeDuplicates(false);
       setEnqueuedExperiment(null);
       setEnqueueError(null);
+      setIsDisconnected(false);
+      setConnectionError(null);
       resetIntent();
     }
   }, [dataset]);
@@ -381,6 +704,8 @@ export function App(): React.JSX.Element {
       setDuplicateWarning(false);
       setEnqueuedExperiment(null);
       setEnqueueError(null);
+      setIsDisconnected(false);
+      setConnectionError(null);
       resetIntent();
       const configTask = res.profile.target.task;
       if (configTask === "binary_classification") {
@@ -525,6 +850,8 @@ export function App(): React.JSX.Element {
         modelSeed: expRecord.modelSeed,
         job: jobRes,
       });
+      setIsDisconnected(false);
+      setConnectionError(null);
 
       updateUrlHash({
         configId: configuration.configuration_id,
@@ -1450,6 +1777,59 @@ export function App(): React.JSX.Element {
           </Card>
         )}
 
+        {/* Resume Monitoring Card (when page refreshed with hash jobId and token not entered) */}
+        {!enqueuedExperiment && resumeJobId && (
+          <Card id="resume-monitoring-card">
+            <CardHeader>
+              <div className="flex items-center space-x-2">
+                <Activity className="h-5 w-5 text-indigo-600" />
+                <CardTitle className="text-lg">Resume Job Monitoring</CardTitle>
+              </div>
+              <CardDescription id="resume-prompt-text">
+                Enter the session token to resume monitoring job {resumeJobId}
+              </CardDescription>
+            </CardHeader>
+            <CardContent className="space-y-4">
+              <div className="space-y-1">
+                <label
+                  htmlFor="resume-token-input"
+                  className="text-xs font-semibold text-slate-700"
+                >
+                  Session Token
+                </label>
+                <Input
+                  id="resume-token-input"
+                  type="password"
+                  placeholder="Paste session token to reconnect..."
+                  value={resumeTokenInput}
+                  onChange={(e) => setResumeTokenInput(e.target.value)}
+                  className="font-mono text-xs"
+                />
+              </div>
+              {resumeError && (
+                <Alert variant="destructive" id="resume-error">
+                  <AlertCircle className="h-4 w-4" />
+                  <AlertTitle>Resume Connection Failed</AlertTitle>
+                  <AlertDescription className="text-xs">
+                    {resumeError}
+                  </AlertDescription>
+                </Alert>
+              )}
+            </CardContent>
+            <CardFooter>
+              <Button
+                id="resume-monitoring-button"
+                onClick={handleResumeMonitoring}
+                disabled={
+                  resumeLoading || (!resumeTokenInput.trim() && !token.trim())
+                }
+              >
+                {resumeLoading ? "Connecting..." : "Resume Monitoring"}
+              </Button>
+            </CardFooter>
+          </Card>
+        )}
+
         {/* 6. Enqueued Experiment & Job Status (Immutable) */}
         {enqueuedExperiment && (
           <Card id="enqueued-experiment-card">
@@ -1483,7 +1863,7 @@ export function App(): React.JSX.Element {
                     id="enqueued-primary-metric"
                     className="text-base font-bold text-slate-900"
                   >
-                    {enqueuedExperiment.primaryMetric}
+                    {enqueuedExperiment.primaryMetric ?? "Unavailable after refresh"}
                   </div>
                 </div>
                 <div className="rounded border bg-white p-3">
@@ -1494,7 +1874,10 @@ export function App(): React.JSX.Element {
                     id="enqueued-model-seed"
                     className="text-base font-bold font-mono text-slate-900"
                   >
-                    {enqueuedExperiment.modelSeed}
+                    {enqueuedExperiment.modelSeed !== null &&
+                    enqueuedExperiment.modelSeed !== undefined
+                      ? enqueuedExperiment.modelSeed
+                      : "Unavailable after refresh"}
                   </div>
                 </div>
               </div>
@@ -1511,13 +1894,17 @@ export function App(): React.JSX.Element {
                 </div>
                 <div className="rounded border bg-white p-3">
                   <div className="text-[11px] text-slate-500">Job State</div>
-                  <div className="flex items-center space-x-2 mt-1">
+                  <div className="flex flex-wrap items-center gap-2 mt-1">
                     <Badge
                       id="enqueued-job-state"
                       variant={
-                        enqueuedExperiment.job.state === "queued"
-                          ? "secondary"
-                          : "default"
+                        enqueuedExperiment.job.state === "completed"
+                          ? "default"
+                          : enqueuedExperiment.job.state === "running"
+                            ? "default"
+                            : enqueuedExperiment.job.state === "failed"
+                              ? "destructive"
+                              : "secondary"
                       }
                     >
                       {enqueuedExperiment.job.state}
@@ -1528,26 +1915,146 @@ export function App(): React.JSX.Element {
                     >
                       stage: {enqueuedExperiment.job.stage}
                     </span>
+                    {enqueuedExperiment.job.cancel_requested && (
+                      <Badge
+                        id="job-cancel-requested"
+                        variant="secondary"
+                        className="bg-amber-100 text-amber-800 border-amber-300 text-[11px]"
+                      >
+                        cancel_requested: true
+                      </Badge>
+                    )}
                   </div>
                 </div>
               </div>
 
-              {health && health.worker !== "available" && (
+              {/* Work Progress (Stage/Fold/Epoch progress from backend only - NO ETA, NO percentage) */}
+              {enqueuedExperiment.job.progress && (
                 <div
-                  id="job-worker-offline-note"
-                  className="rounded-md border border-amber-200 bg-amber-50/60 p-3 text-xs text-amber-900"
+                  id="job-progress-section"
+                  className="rounded-md border bg-slate-50 p-3 space-y-2"
                 >
-                  {health.worker === "not_detected" ? (
-                    <>
-                      Worker is offline ({health.worker}). Job will remain in "
-                      {enqueuedExperiment.job.state}" state until an application
-                      worker process is running. No ETA or artificial progress
-                      is fabricated.
-                    </>
-                  ) : (
-                    "Worker status unknown: the application could not determine whether a worker is running. A queued job stays queued until a worker claims it."
-                  )}
+                  <div className="text-xs font-semibold text-slate-700">
+                    Candidate Progress
+                  </div>
+                  <div className="grid gap-2 sm:grid-cols-3 text-xs">
+                    <div className="rounded border bg-white p-2">
+                      <span className="text-slate-500">Family: </span>
+                      <span
+                        id="job-progress-family"
+                        className="font-mono font-medium text-slate-800"
+                      >
+                        {enqueuedExperiment.job.progress.family}
+                      </span>
+                    </div>
+                    <div className="rounded border bg-white p-2">
+                      <span className="text-slate-500">Fold: </span>
+                      <span
+                        id="job-progress-fold"
+                        className="font-mono font-medium text-slate-800"
+                      >
+                        {enqueuedExperiment.job.progress.fold_index}
+                      </span>
+                    </div>
+                    <div className="rounded border bg-white p-2">
+                      <span className="text-slate-500">Units: </span>
+                      <span
+                        id="job-progress-units"
+                        className="font-mono font-medium text-slate-800"
+                      >
+                        {enqueuedExperiment.job.progress.finished_units} /{" "}
+                        {enqueuedExperiment.job.progress.total_units}
+                      </span>
+                    </div>
+                  </div>
                 </div>
+              )}
+
+              {/* Safe Error (Rendered exactly as server sends it with no invented explanation) */}
+              {enqueuedExperiment.job.safe_error && (
+                <Alert variant="destructive" id="job-safe-error">
+                  <AlertCircle className="h-4 w-4" />
+                  <AlertTitle>Job Error Code</AlertTitle>
+                  <AlertDescription className="text-xs font-mono">
+                    safe_error: {enqueuedExperiment.job.safe_error}
+                  </AlertDescription>
+                </Alert>
+              )}
+
+              {/* Heartbeat timestamp if present */}
+              {enqueuedExperiment.job.heartbeat_at && (
+                <div
+                  id="job-heartbeat"
+                  className="text-[11px] font-mono text-slate-500"
+                >
+                  Heartbeat: {enqueuedExperiment.job.heartbeat_at}
+                </div>
+              )}
+
+              {/* Disconnected / Reconnect State */}
+              {isDisconnected && (
+                <Alert variant="warning" id="reconnect-alert">
+                  <AlertCircle className="h-4 w-4" />
+                  <AlertTitle>Connection Interrupted</AlertTitle>
+                  <AlertDescription className="text-xs space-y-2">
+                    <div id="job-connection-error">
+                      Polling stopped:{" "}
+                      {connectionError || "Unable to reach server"}
+                    </div>
+                    <Button
+                      id="reconnect-button"
+                      size="sm"
+                      variant="outline"
+                      onClick={handleReconnect}
+                      disabled={reconnecting}
+                    >
+                      {reconnecting ? "Reconnecting..." : "Reconnect"}
+                    </Button>
+                  </AlertDescription>
+                </Alert>
+              )}
+
+              {/* Worker Offline Note for Queued Jobs */}
+              {health &&
+                health.worker !== "available" &&
+                enqueuedExperiment.job.state === "queued" && (
+                  <div
+                    id="job-worker-offline-note"
+                    className="rounded-md border border-amber-200 bg-amber-50/60 p-3 text-xs text-amber-900"
+                  >
+                    {health.worker === "not_detected" ? (
+                      <>
+                        Worker is offline ({health.worker}). Job will remain in "
+                        {enqueuedExperiment.job.state}" state until an application
+                        worker process is running. No ETA or artificial progress
+                        is fabricated.
+                      </>
+                    ) : (
+                      "Worker status unknown: the application could not determine whether a worker is running. A queued job stays queued until a worker claims it."
+                    )}
+                  </div>
+                )}
+
+              {/* Cancel Error */}
+              {cancelError && (
+                <Alert variant="destructive" id="cancel-error">
+                  <AlertCircle className="h-4 w-4" />
+                  <AlertTitle>Cancellation Failed</AlertTitle>
+                  <AlertDescription className="text-xs">
+                    {cancelError}
+                  </AlertDescription>
+                </Alert>
+              )}
+
+              {/* Retry Error */}
+              {retryError && (
+                <Alert variant="destructive" id="retry-error">
+                  <AlertCircle className="h-4 w-4" />
+                  <AlertTitle>Retry Failed</AlertTitle>
+                  <AlertDescription className="text-xs">
+                    {retryError}
+                  </AlertDescription>
+                </Alert>
               )}
 
               <div
@@ -1558,6 +2065,37 @@ export function App(): React.JSX.Element {
                 will not alter this enqueued experiment.
               </div>
             </CardContent>
+            <CardFooter className="flex flex-wrap gap-2">
+              {/* Cancel Button: only for non-terminal jobs (queued or running) */}
+              {!TERMINAL_STATES.has(enqueuedExperiment.job.state) && (
+                <Button
+                  id="cancel-job-button"
+                  variant="outline"
+                  onClick={handleCancel}
+                  disabled={
+                    cancelInFlight || enqueuedExperiment.job.cancel_requested
+                  }
+                >
+                  {enqueuedExperiment.job.cancel_requested
+                    ? "Cancellation Requested"
+                    : cancelInFlight
+                      ? "Cancelling..."
+                      : "Cancel Job"}
+                </Button>
+              )}
+
+              {/* Retry Button: only for unsuccessful terminal CV jobs */}
+              {canRetry && (
+                <Button
+                  id="retry-job-button"
+                  variant="default"
+                  onClick={handleRetry}
+                  disabled={retryPending}
+                >
+                  {retryPending ? "Retrying..." : "Retry Job"}
+                </Button>
+              )}
+            </CardFooter>
           </Card>
         )}
       </main>
