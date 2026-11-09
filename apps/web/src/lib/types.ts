@@ -165,17 +165,38 @@ export interface Leaderboard {
   partition: string;
 }
 
+export interface MetricValue {
+  name: string;
+  value: number | null;
+  reason?: string | null;
+}
+
+export interface MetricBundle {
+  task: TaskType;
+  sample_count: number;
+  metrics: MetricValue[];
+  confusion_matrix?: [[number, number], [number, number]] | null;
+}
+
+export interface EpochLoss {
+  epoch: number;
+  train_loss: number;
+  val_loss: number | null;
+}
+
 export interface FoldResult {
   fold_index: number;
   validation_row_ids: number[];
   status: string;
-  metrics: Record<string, number | null> | null;
+  metrics: MetricBundle | null;
   fit_seconds: number;
   score_seconds: number;
   error: string | null;
   best_epoch: number | null;
   epochs_trained: number | null;
   stop_reason: string | null;
+  inner_fit_row_count?: number | null;
+  loss_curve?: EpochLoss[] | null;
 }
 
 export interface MetricSummary {
@@ -196,13 +217,18 @@ export interface RunConfig {
 
 export interface DiagnosticPoint {
   row_id: number;
+  fold_index: number;
+  truth: number;
+  prediction: number;
+  probability?: number | null;
+  residual?: number | null;
 }
 
 export interface OofDiagnostics {
   partition: string;
   sample_count: number;
   points: DiagnosticPoint[];
-  metrics: Record<string, number | null>;
+  metrics: MetricBundle;
   roc_curve: [number, number][];
   pr_curve: [number, number][];
 }

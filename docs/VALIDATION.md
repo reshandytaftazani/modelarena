@@ -3734,3 +3734,77 @@ Owner-confirmed independent verdict: **D21-W ACCEPT**, commit `059f18d`; tags `w
     - Real-worker tests (T1, T2): 2/2 passed with real worker and 100-row CV run (available RAM at hook: 7.46 GiB, satisfying $\ge 6.5\text{ GiB}$ precondition).
   - Manifest comparison: all 14 files in `%LOCALAPPDATA%\ModelArena` verified byte-for-byte identical via full SHA-256 before and after test execution.
   - Port / Process Cleanup: 0 listeners on 5173, 8765; 0 dangling processes.
+
+## Day 24b Candidate Inspection & Persisted Diagnostics — 2026-11-10
+
+**Status: D24b VERIFIED (Review Pending).**
+
+- **Implementation:**
+  - Persisted candidate inspection via explicit keyboard-accessible control for both ranked and unranked candidates, fetching details via `GET /api/v1/candidates/{candidate_id}` with strict generation tracking (`candidateRequestIdRef`) preventing obsolete response overwrites.
+  - Per-fold MLP training and inner validation loss curves rendered with Recharts (`LineChart`, `isAnimationActive={false}`) and keyboard-accessible table equivalents (`#loss-curve-table-fold-{idx}`). Clear educational disclosure explains that `val_loss` is fold-local inner early-stopping validation loss, not outer-CV validation performance and not holdout performance. Classical models render honest not-applicable states without invented curves.
+  - Binary classification diagnostics: confusion matrix displayed with actual rows and predicted columns in encoded label order (0, 1) without fabricated class names; ROC curve (FPR vs TPR) and Precision-Recall curve (Recall vs Precision) with accessible table equivalents; Average precision displayed strictly as "Average precision (AP)" with backend scalar value.
+  - Regression diagnostics: predicted vs actual scatter plot and residual vs prediction scatter plot (residual = truth - prediction) from persisted points with accessible table equivalents; generic units; no client recomputation or aggregation.
+  - Honest data boundaries and explanations: partition labeled `out_of_fold_training`; clear distinctions between pooled OOF diagnostic metrics and fold mean/std; sampling disclosure for bounded points; CV vs holdout isolation and seed variability notes.
+  - Strict empty/failed states: missing diagnostics (`null`), empty loss curves, and failed fold errors (`fold.error`, `stop_reason`) displayed honestly without fabricated zeros.
+  - Contracts typed in `types.ts` matching `ml/contracts.py` without `any` casts.
+- **RED Proofs:**
+  - RED 1 (Fold loss isolation): Temporarily mapping active fold loss to Fold 0 caused `(M1)` to fail (`Expected: "1", Received: "0"` for `#active-fold-index` after switching to Fold 1). Restored in place; GREEN verified.
+  - RED 2 (PR tuple axes mapping): Temporarily swapping Recall and Precision in table mapping caused `(M2)` to fail (`Expected: "0.8500", Received: "0.9200"` on `.recall-cell`). Restored in place; GREEN verified.
+- **Verification Results:**
+  - Production build: `npm --prefix apps/web run build` passed cleanly in 6.46s.
+  - Three consecutive runs of `comparison.spec.ts` (14/14 tests: 11 mocked [T3-T6, F1, F1-whitespace, F2, M1-M4] and 3 real-worker [T1, T2, R1]):
+    - Run 1: 14 passed (57.1s), free RAM: 7.39 GiB ($\ge 6.5\text{ GiB}$ precondition met).
+    - Run 2: 14 passed (55.9s), free RAM: 7.33 GiB ($\ge 6.5\text{ GiB}$ precondition met).
+    - Run 3: 14 passed (55.4s), free RAM: 7.26 GiB ($\ge 6.5\text{ GiB}$ precondition met).
+  - Regression suites:
+    - `jobs.spec.ts`: 10/10 passed in 21.8s.
+    - `upload.spec.ts`: 7/7 passed in 15.2s.
+  - Isolation manifest: recursive check of `%LOCALAPPDATA%\ModelArena` confirmed all 14 files have identical paths, byte counts, LastWriteTimeUtc, and SHA-256 digests before and after test execution.
+  - Process & Port cleanup: 0 listeners on ports 5173 and 8765; 0 dangling test/API/worker processes.
+
+## D24b Independent Review — 2026-11-10
+
+- **Status: REQUEST CHANGES; no implementation fixes applied.** Base HEAD/d24a-accepted/d24b-base: `b93f375d311378d6771103cc855adb18a6667cba`; branch `main`, pre-existing D24b working changes preserved.
+- **F1:** `App.tsx:279-290` only guards candidate selection generations, not token changes. An isolated Chromium probe held the old inspection response, changed the token, loaded a replacement leaderboard containing `c-new-ridge`, then released the old response: inspection displayed `c-old-mlp`. Invalidate pending inspection on effective connection/credential changes; add a focused regression.
+- **F2:** `comparison.spec.ts:1903,1936,1976` guards required real loss/diagnostic assertions with presence checks, allowing absent evidence to bypass those comparisons. Assert nonempty fixture evidence before comparing values.
+- **Session verification:** `npm --prefix apps/web run build` passed (5.79s; >500 kB chunk warning). Full `comparison.spec.ts`: 11 mocked passed, real setup failed with `close other applications: the real worker setup needs at least 6.5 GiB available RAM (current free: 6.16 GiB)`; 1 failed / 2 not run (15.7s). Separate `comparison.spec.ts -g "Real Worker Leaderboard Tests"`: 3/3 passed (47.8s). `jobs.spec.ts`: 10/10 passed (20.3s); `upload.spec.ts`: 7/7 passed (14.3s). Original implementation RED mutations were not repeated during review.
+- **Isolation:** before/after recursive production-home manifest identical for all 14 paths, sizes, LastWriteTimeUtc and SHA-256 values; 0 listeners on 5173/8765 and 0 matching API/worker/Vite/Playwright processes after verification. Review edits limited to this entry and the existing plan CURRENT STATUS block; frozen implementation paths untouched. Day 25 remains unauthorized.
+
+## Day 24b Review Fix (D24b-fix) — 2026-11-10
+
+**Status: D24b-fix VERIFIED (Review Pending).**
+
+- **Remediation Details:**
+  - **(F1) Candidate inspection lifecycle on effective token change:**
+    - Aligned candidate inspection lifecycle in `apps/web/src/App.tsx` with effective token changes (`effectiveToken = token.trim()`).
+    - Added an effect tracking `prevEffectiveTokenRef`. When `effectiveToken` changes, `resetCandidateInspection()` runs immediately: invalidates pending candidate inspection requests by incrementing `candidateRequestIdRef`, and resets `selectedCandidateId`, `candidateDetails`, `candidateLoading`, and `candidateError` to `null`/`false`.
+    - Delayed obsolete responses or rejections initiated under a previous effective token cannot publish details, loading changes, or errors because `candidateRequestIdRef.current` has moved past their captured ID.
+    - Preserved in-flight requests across whitespace-only token edits: because `effectiveToken` is trimmed, typing or modifying whitespace around the token preserves the request and allows it to finish cleanly.
+    - Added focused mocked regression tests `(F1-inspection)` and `(F1-inspection-whitespace)` to `comparison.spec.ts`.
+  - **(F2) Unconditional real-worker R1 assertions:**
+    - Strengthened `(R1)` in `apps/web/tests/e2e/comparison.spec.ts` by replacing conditional presence guards with unconditional assertions:
+      - Asserted `mlpDetails.folds[0].loss_curve` is non-null and `length > 0` before examining epoch loss values.
+      - Asserted `mlpDetails.diagnostics` is non-null and `points.length > 0` before validating regression points against the table equivalent.
+      - Asserted `classicalDetails.diagnostics` is non-null and `points.length > 0` before validating classical points against the table equivalent.
+      - Any absent or empty evidence immediately fails the test rather than being skipped silently.
+- **RED Proofs:**
+  - **(F1 RED proof):** Executed `(F1-inspection)` against pre-fix code where the old inspection response resolves after a token switch: failed with `Expected: not visible, Received: visible` on `#inspection-candidate-id` with `<span id="inspection-candidate-id">c-initial-mlp</span>` because the obsolete candidate response overwrote the replacement leaderboard view. With fix applied: test passed GREEN cleanly.
+  - **(F2 RED proof):** Injected temporary `mlpDetails.folds[0].loss_curve = []` into `comparison.spec.ts:2247`. The real-worker `(R1)` test failed immediately with `expect(received).toBeGreaterThan(expected) (Received: 0, Expected: > 0)`, proving that absent fixture evidence now triggers a test failure unconditionally. Reverted in place; test passed GREEN cleanly.
+- **Verification Results:**
+  - Production build: `npm --prefix apps/web run build` passed cleanly (5.87s).
+  - Three consecutive runs of `comparison.spec.ts` (16/16 passed: 13 mocked, 3 real-worker):
+    - Run 1: 16 passed (54.8s), free RAM: 7.83 GiB ($\ge 6.5\text{ GiB}$ precondition met).
+    - Run 2: 16 passed (56.4s), free RAM: 7.87 GiB ($\ge 6.5\text{ GiB}$ precondition met).
+    - Run 3: 16 passed (57.0s), free RAM: 7.74 GiB ($\ge 6.5\text{ GiB}$ precondition met).
+  - Regression suites:
+    - `jobs.spec.ts`: 10/10 passed in 21.5s.
+    - `upload.spec.ts`: 7/7 passed in 14.1s.
+  - Isolation manifest: recursive check of `%LOCALAPPDATA%\ModelArena` confirmed all 14 files have identical paths, byte counts, LastWriteTimeUtc, and SHA-256 digests before and after test execution.
+  - Port / Process cleanup: 0 listeners on ports 5173 and 8765; 0 dangling test/API/worker processes.
+
+## D24b-fix Independent Re-review — 2026-11-10
+
+- **Status: D24b ACCEPTED; F1/F2 closed.** Reviewed `App.tsx:270-279` and unconditional R1 evidence assertions at `comparison.spec.ts:2244-2331`; confirmed no temporary RED mutation remains. No implementation changes during re-review.
+- **Session verification:** `npm --prefix apps/web run build` passed (5.88s); `comparison.spec.ts` 16/16 passed (54.7s, one full run including 3 real-worker cases), `jobs.spec.ts` 10/10 (20.4s), `upload.spec.ts` 7/7 (13.8s), each via `npm --prefix apps/web run test:e2e -- <suite>`. The implementation's three-run/RED claims were not repeated during re-review.
+- **Evidence correction:** the submitted build transcript (`tsc -b`, Vite 6.4.1, 1642 modules) does not match this checkout. Actual session output: `tsc && vite build`, Vite 6.4.5, 2013 modules, JS 671.41 kB; >500 kB chunk warning. Acceptance uses this session's output.
+- **Isolation/scope:** all 14 production-home paths, sizes, LastWriteTimeUtc and SHA-256 values identical before/after; 0 listeners on 5173/8765 and 0 matching API/worker/Vite/Playwright processes. `git diff --check` clean; frozen paths and dependencies unchanged. Only CURRENT STATUS and this entry updated. Day 25 not authorized; G3/production qualification unchanged.

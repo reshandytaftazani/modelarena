@@ -834,6 +834,1095 @@ test.describe("D24a: Mocked Leaderboard Tests", () => {
       "0.0000 (baseline)",
     );
   });
+
+  test("(M1) [MOCKED]: two folds with deliberately different loss values remain separate and match their payloads", async ({
+    page,
+  }) => {
+    const testJobId = "00000000-0000-0000-0000-000000000091";
+    const testExpId = "00000000-0000-0000-0000-000000000092";
+    const mlpCandId = "c-mlp-two-folds";
+
+    await page.route(`**/api/v1/jobs/${testJobId}`, async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        json: {
+          job_id: testJobId,
+          experiment_id: testExpId,
+          kind: "cv",
+          state: "completed",
+          cancel_requested: false,
+          stage: "completed",
+          created_at: new Date().toISOString(),
+          updated_at: new Date().toISOString(),
+          heartbeat_at: null,
+          safe_error: null,
+          progress: null,
+        },
+      });
+    });
+
+    await page.route(
+      `**/api/v1/experiments/${testExpId}/leaderboard`,
+      async (route) => {
+        await route.fulfill({
+          status: 200,
+          contentType: "application/json",
+          json: {
+            experiment_id: testExpId,
+            job_id: testJobId,
+            primary_metric: "rmse",
+            direction: "minimize",
+            partition: "cross_validation_training",
+            ranked: [
+              {
+                candidate_id: mlpCandId,
+                family: "mlp",
+                mean: 0.25,
+                std: 0.01,
+                mean_fit_seconds: 1.5,
+                baseline_delta: -0.15,
+                tied: false,
+              },
+            ],
+            unranked: [],
+          },
+        });
+      },
+    );
+
+    await page.route(`**/api/v1/candidates/${mlpCandId}`, async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        json: {
+          candidate_id: mlpCandId,
+          task: "regression",
+          family: "mlp",
+          model_seed: 42,
+          split_sha256: "split-sha-12345",
+          primary_metric: "rmse",
+          direction: "minimize",
+          expected_fold_indices: [0, 1],
+          folds: [
+            {
+              fold_index: 0,
+              validation_row_ids: [1, 2],
+              status: "completed",
+              fit_seconds: 1.2,
+              score_seconds: 0.1,
+              epochs_trained: 3,
+              best_epoch: 2,
+              stop_reason: "early_stopping",
+              loss_curve: [
+                { epoch: 1, train_loss: 0.654321, val_loss: 0.543210 },
+                { epoch: 2, train_loss: 0.432109, val_loss: 0.321098 },
+                { epoch: 3, train_loss: 0.210987, val_loss: 0.198765 },
+              ],
+            },
+            {
+              fold_index: 1,
+              validation_row_ids: [3, 4],
+              status: "completed",
+              fit_seconds: 1.1,
+              score_seconds: 0.1,
+              epochs_trained: 2,
+              best_epoch: 1,
+              stop_reason: "early_stopping",
+              loss_curve: [
+                { epoch: 1, train_loss: 0.987654, val_loss: 0.876543 },
+                { epoch: 2, train_loss: 0.765432, val_loss: 0.654321 },
+              ],
+            },
+          ],
+          summary: [
+            {
+              name: "rmse",
+              mean: 0.25,
+              std: 0.01,
+              valid_folds: 2,
+              reason: null,
+            },
+          ],
+          total_seconds: 2.3,
+          run_config: null,
+          diagnostics: {
+            partition: "out_of_fold_training",
+            sample_count: 4,
+            points: [
+              { row_id: 1, fold_index: 0, truth: 10.0, prediction: 9.8, residual: 0.2 },
+              { row_id: 2, fold_index: 0, truth: 12.0, prediction: 12.1, residual: -0.1 },
+              { row_id: 3, fold_index: 1, truth: 14.0, prediction: 13.9, residual: 0.1 },
+              { row_id: 4, fold_index: 1, truth: 16.0, prediction: 16.2, residual: -0.2 },
+            ],
+            metrics: {
+              task: "regression",
+              sample_count: 4,
+              metrics: [{ name: "rmse", value: 0.25, reason: null }],
+            },
+            roc_curve: [],
+            pr_curve: [],
+          },
+          eligible: true,
+        },
+      });
+    });
+
+    await page.goto(
+      `/?api=${encodeURIComponent(apiBaseUrl)}&token=${encodeURIComponent(sessionToken)}#jobId=${testJobId}&experimentId=${testExpId}`,
+    );
+
+    await expect(page.locator("#cv-leaderboard-card")).toBeVisible();
+    await expect(page.locator("#ranked-candidates-table")).toBeVisible();
+
+    // Click inspect button for MLP
+    await page.locator("#inspect-btn-mlp").click();
+    await expect(page.locator("#candidate-inspection-card")).toBeVisible();
+    await expect(page.locator("#inspection-candidate-family")).toHaveText("mlp");
+    await expect(page.locator("#inspection-candidate-id")).toHaveText(mlpCandId);
+
+    // Verify educational val_loss note is visible
+    await expect(page.locator("#val-loss-explanation")).toBeVisible();
+    await expect(page.locator("#val-loss-explanation")).toContainText(
+      "val_loss is the fold-local INNER early-stopping validation loss, not outer-CV validation performance and not holdout performance",
+    );
+
+    // Verify Fold 0 is selected by default
+    await expect(page.locator("#active-fold-index")).toHaveText("0");
+    const fold0Table = page.locator("#loss-curve-table-fold-0");
+    await expect(fold0Table).toBeVisible();
+
+    // Verify Fold 0 values match payload
+    await expect(
+      fold0Table.locator("tr[data-epoch='1'] .train-loss-cell"),
+    ).toHaveText("0.654321");
+    await expect(
+      fold0Table.locator("tr[data-epoch='1'] .val-loss-cell"),
+    ).toHaveText("0.543210");
+    await expect(
+      fold0Table.locator("tr[data-epoch='2'] .train-loss-cell"),
+    ).toHaveText("0.432109");
+    await expect(
+      fold0Table.locator("tr[data-epoch='2'] .val-loss-cell"),
+    ).toHaveText("0.321098");
+    await expect(
+      fold0Table.locator("tr[data-epoch='3'] .train-loss-cell"),
+    ).toHaveText("0.210987");
+    await expect(
+      fold0Table.locator("tr[data-epoch='3'] .val-loss-cell"),
+    ).toHaveText("0.198765");
+
+    // Click Fold 1 tab
+    await page.locator("#loss-fold-tab-1").click();
+    await expect(page.locator("#active-fold-index")).toHaveText("1");
+    const fold1Table = page.locator("#loss-curve-table-fold-1");
+    await expect(fold1Table).toBeVisible();
+
+    // Verify Fold 1 values match payload and are separate from Fold 0
+    await expect(
+      fold1Table.locator("tr[data-epoch='1'] .train-loss-cell"),
+    ).toHaveText("0.987654");
+    await expect(
+      fold1Table.locator("tr[data-epoch='1'] .val-loss-cell"),
+    ).toHaveText("0.876543");
+    await expect(
+      fold1Table.locator("tr[data-epoch='2'] .train-loss-cell"),
+    ).toHaveText("0.765432");
+    await expect(
+      fold1Table.locator("tr[data-epoch='2'] .val-loss-cell"),
+    ).toHaveText("0.654321");
+    await expect(fold1Table.locator("tr[data-epoch='3']")).toHaveCount(0);
+  });
+
+  test("(M2) [MOCKED]: classification matrix orientation, ROC/PR tuple axes, and AP label/value match the payload", async ({
+    page,
+  }) => {
+    const testJobId = "00000000-0000-0000-0000-000000000093";
+    const testExpId = "00000000-0000-0000-0000-000000000094";
+    const lrCandId = "c-lr-diagnostics";
+
+    await page.route(`**/api/v1/jobs/${testJobId}`, async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        json: {
+          job_id: testJobId,
+          experiment_id: testExpId,
+          kind: "cv",
+          state: "completed",
+          cancel_requested: false,
+          stage: "completed",
+          created_at: new Date().toISOString(),
+          updated_at: new Date().toISOString(),
+          heartbeat_at: null,
+          safe_error: null,
+          progress: null,
+        },
+      });
+    });
+
+    await page.route(
+      `**/api/v1/experiments/${testExpId}/leaderboard`,
+      async (route) => {
+        await route.fulfill({
+          status: 200,
+          contentType: "application/json",
+          json: {
+            experiment_id: testExpId,
+            job_id: testJobId,
+            primary_metric: "f1",
+            direction: "maximize",
+            partition: "cross_validation_training",
+            ranked: [
+              {
+                candidate_id: lrCandId,
+                family: "logistic_regression",
+                mean: 0.85,
+                std: 0.02,
+                mean_fit_seconds: 0.05,
+                baseline_delta: 0.25,
+                tied: false,
+              },
+            ],
+            unranked: [],
+          },
+        });
+      },
+    );
+
+    await page.route(`**/api/v1/candidates/${lrCandId}`, async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        json: {
+          candidate_id: lrCandId,
+          task: "binary_classification",
+          family: "logistic_regression",
+          model_seed: 42,
+          split_sha256: "split-sha-12345",
+          primary_metric: "f1",
+          direction: "maximize",
+          expected_fold_indices: [0],
+          folds: [
+            {
+              fold_index: 0,
+              validation_row_ids: [1, 2],
+              status: "completed",
+              fit_seconds: 0.05,
+              score_seconds: 0.01,
+              epochs_trained: null,
+              best_epoch: null,
+              stop_reason: null,
+              loss_curve: null,
+            },
+          ],
+          summary: [
+            {
+              name: "f1",
+              mean: 0.85,
+              std: 0.02,
+              valid_folds: 1,
+              reason: null,
+            },
+          ],
+          total_seconds: 0.06,
+          run_config: null,
+          diagnostics: {
+            partition: "out_of_fold_training",
+            sample_count: 100,
+            points: [],
+            metrics: {
+              task: "binary_classification",
+              sample_count: 100,
+              metrics: [
+                { name: "f1", value: 0.85, reason: null },
+                { name: "average_precision", value: 0.9123, reason: null },
+              ],
+              confusion_matrix: [
+                [45, 5],
+                [10, 40],
+              ],
+            },
+            roc_curve: [
+              [0.0, 0.0],
+              [0.1111, 0.8],
+              [0.2222, 0.9],
+              [1.0, 1.0],
+            ],
+            pr_curve: [
+              [1.0, 0.5],
+              [0.85, 0.92],
+              [0.7, 0.95],
+              [0.0, 1.0],
+            ],
+          },
+          eligible: true,
+        },
+      });
+    });
+
+    await page.goto(
+      `/?api=${encodeURIComponent(apiBaseUrl)}&token=${encodeURIComponent(sessionToken)}#jobId=${testJobId}&experimentId=${testExpId}`,
+    );
+
+    await expect(page.locator("#cv-leaderboard-card")).toBeVisible();
+    await page.locator("#inspect-btn-logistic_regression").click();
+    await expect(page.locator("#candidate-inspection-card")).toBeVisible();
+
+    // Verify partition label is out_of_fold_training
+    await expect(page.locator("#diagnostics-partition")).toHaveText(
+      "out_of_fold_training",
+    );
+
+    // Verify classical model loss curve not-applicable state
+    await expect(page.locator("#loss-curve-not-applicable")).toBeVisible();
+    await expect(page.locator("#loss-curve-not-applicable")).toContainText(
+      "Classical models do not produce epoch loss curves",
+    );
+
+    // Verify confusion matrix orientation: Actual rows (0, 1) x Predicted columns (0, 1)
+    await expect(page.locator("#confusion-matrix-table")).toBeVisible();
+    await expect(page.locator("#cm-actual-0-pred-0")).toHaveText("45");
+    await expect(page.locator("#cm-actual-0-pred-1")).toHaveText("5");
+    await expect(page.locator("#cm-actual-1-pred-0")).toHaveText("10");
+    await expect(page.locator("#cm-actual-1-pred-1")).toHaveText("40");
+
+    // Verify Average precision (AP) display label and value
+    await expect(page.locator("#average-precision-ap")).toBeVisible();
+    await expect(page.locator("#average-precision-ap")).toContainText(
+      "Average precision (AP):",
+    );
+    await expect(page.locator("#ap-value")).toHaveText("0.9123");
+
+    // Verify ROC table headers and values: FPR, TPR
+    const rocTable = page.locator("#roc-curve-table");
+    await expect(rocTable).toBeVisible();
+    await expect(rocTable.locator("th").nth(0)).toContainText(
+      "False Positive Rate (FPR)",
+    );
+    await expect(rocTable.locator("th").nth(1)).toContainText(
+      "True Positive Rate (TPR)",
+    );
+    await expect(rocTable.locator(".fpr-cell").nth(1)).toHaveText("0.1111");
+    await expect(rocTable.locator(".tpr-cell").nth(1)).toHaveText("0.8000");
+
+    // Verify PR table headers and values: Recall, Precision
+    const prTable = page.locator("#pr-curve-table");
+    await expect(prTable).toBeVisible();
+    await expect(prTable.locator("th").nth(0)).toContainText("Recall");
+    await expect(prTable.locator("th").nth(1)).toContainText("Precision");
+    await expect(prTable.locator(".recall-cell").nth(1)).toHaveText("0.8500");
+    await expect(prTable.locator(".precision-cell").nth(1)).toHaveText("0.9200");
+  });
+
+  test("(M3) [MOCKED]: missing/empty diagnostics, null reasons and failed-fold states show honest text without fabricated zeros or curves", async ({
+    page,
+  }) => {
+    const testJobId = "00000000-0000-0000-0000-000000000095";
+    const testExpId = "00000000-0000-0000-0000-000000000096";
+    const failedCandId = "c-failed-mlp";
+
+    await page.route(`**/api/v1/jobs/${testJobId}`, async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        json: {
+          job_id: testJobId,
+          experiment_id: testExpId,
+          kind: "cv",
+          state: "completed",
+          cancel_requested: false,
+          stage: "completed",
+          created_at: new Date().toISOString(),
+          updated_at: new Date().toISOString(),
+          heartbeat_at: null,
+          safe_error: null,
+          progress: null,
+        },
+      });
+    });
+
+    await page.route(
+      `**/api/v1/experiments/${testExpId}/leaderboard`,
+      async (route) => {
+        await route.fulfill({
+          status: 200,
+          contentType: "application/json",
+          json: {
+            experiment_id: testExpId,
+            job_id: testJobId,
+            primary_metric: "rmse",
+            direction: "minimize",
+            partition: "cross_validation_training",
+            ranked: [],
+            unranked: [
+              {
+                candidate_id: failedCandId,
+                family: "mlp",
+                mean: null,
+                std: null,
+                mean_fit_seconds: null,
+                baseline_delta: null,
+                tied: false,
+                reason: "fold_execution_failed",
+              },
+            ],
+          },
+        });
+      },
+    );
+
+    await page.route(`**/api/v1/candidates/${failedCandId}`, async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        json: {
+          candidate_id: failedCandId,
+          task: "regression",
+          family: "mlp",
+          model_seed: 42,
+          split_sha256: "split-sha-12345",
+          primary_metric: "rmse",
+          direction: "minimize",
+          expected_fold_indices: [0, 1],
+          folds: [
+            {
+              fold_index: 0,
+              validation_row_ids: [1, 2],
+              status: "failed",
+              fit_seconds: 0.1,
+              score_seconds: 0.0,
+              error: "CUDA out of memory",
+              best_epoch: null,
+              epochs_trained: null,
+              stop_reason: null,
+              loss_curve: null,
+            },
+            {
+              fold_index: 1,
+              validation_row_ids: [3, 4],
+              status: "failed",
+              fit_seconds: 0.0,
+              score_seconds: 0.0,
+              error: null,
+              best_epoch: null,
+              epochs_trained: null,
+              stop_reason: "user_cancelled",
+              loss_curve: [],
+            },
+          ],
+          summary: [
+            {
+              name: "rmse",
+              mean: null,
+              std: null,
+              valid_folds: 0,
+              reason: "fold_execution_failed",
+            },
+          ],
+          total_seconds: 0.1,
+          run_config: null,
+          diagnostics: null,
+          eligible: false,
+        },
+      });
+    });
+
+    await page.goto(
+      `/?api=${encodeURIComponent(apiBaseUrl)}&token=${encodeURIComponent(sessionToken)}#jobId=${testJobId}&experimentId=${testExpId}`,
+    );
+
+    await expect(page.locator("#cv-leaderboard-card")).toBeVisible();
+    await expect(page.locator("#unranked-candidates-table")).toBeVisible();
+
+    // Inspect the failed candidate from unranked table
+    await page.locator("#unranked-candidates-table #inspect-btn-mlp").click();
+    await expect(page.locator("#candidate-inspection-card")).toBeVisible();
+
+    // Verify ineligible badge is shown
+    await expect(page.locator("#inspection-ineligible-badge")).toBeVisible();
+    await expect(page.locator("#inspection-ineligible-badge")).toHaveText(
+      "Ineligible / Failed",
+    );
+
+    // Verify diagnostics unavailable shows honest backend reason
+    await expect(page.locator("#diagnostics-unavailable")).toBeVisible();
+    await expect(page.locator("#diagnostics-unavailable")).toContainText(
+      "Diagnostics unavailable: fold_execution_failed",
+    );
+
+    // Verify no fabricated charts exist
+    await expect(page.locator("#confusion-matrix-table")).not.toBeVisible();
+    await expect(page.locator("#roc-curve-table")).not.toBeVisible();
+    await expect(page.locator("#pr-curve-table")).not.toBeVisible();
+    await expect(page.locator("#pred-vs-actual-table")).not.toBeVisible();
+    await expect(page.locator("#residual-vs-pred-table")).not.toBeVisible();
+
+    // Verify Fold 0 state
+    await expect(page.locator("#active-fold-index")).toHaveText("0");
+    await expect(page.locator("#active-fold-status")).toHaveText("failed");
+    await expect(page.locator("#active-fold-error")).toHaveText(
+      "Fold Error: CUDA out of memory",
+    );
+    await expect(page.locator("#loss-curve-empty")).toBeVisible();
+    await expect(page.locator("#loss-curve-empty")).toHaveText(
+      "Loss curve unavailable for Fold 0: CUDA out of memory",
+    );
+    await expect(page.locator("#loss-curve-table-fold-0")).not.toBeVisible();
+
+    // Verify Fold 1 state
+    await page.locator("#loss-fold-tab-1").click();
+    await expect(page.locator("#active-fold-index")).toHaveText("1");
+    await expect(page.locator("#active-fold-status")).toHaveText("failed");
+    await expect(page.locator("#active-fold-stop-reason")).toHaveText(
+      "user_cancelled",
+    );
+    await expect(page.locator("#loss-curve-empty")).toBeVisible();
+    await expect(page.locator("#loss-curve-empty")).toHaveText(
+      "Loss curve unavailable for Fold 1: user_cancelled",
+    );
+    await expect(page.locator("#loss-curve-table-fold-1")).not.toBeVisible();
+  });
+
+  test("(M4) [MOCKED]: keyboard selection/table access works; a delayed previous candidate response cannot overwrite the current selection", async ({
+    page,
+  }) => {
+    const testJobId = "00000000-0000-0000-0000-000000000097";
+    const testExpId = "00000000-0000-0000-0000-000000000098";
+    const slowCandId = "c-slow-cand";
+    const fastCandId = "c-fast-cand";
+
+    await page.route(`**/api/v1/jobs/${testJobId}`, async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        json: {
+          job_id: testJobId,
+          experiment_id: testExpId,
+          kind: "cv",
+          state: "completed",
+          cancel_requested: false,
+          stage: "completed",
+          created_at: new Date().toISOString(),
+          updated_at: new Date().toISOString(),
+          heartbeat_at: null,
+          safe_error: null,
+          progress: null,
+        },
+      });
+    });
+
+    await page.route(
+      `**/api/v1/experiments/${testExpId}/leaderboard`,
+      async (route) => {
+        await route.fulfill({
+          status: 200,
+          contentType: "application/json",
+          json: {
+            experiment_id: testExpId,
+            job_id: testJobId,
+            primary_metric: "rmse",
+            direction: "minimize",
+            partition: "cross_validation_training",
+            ranked: [
+              {
+                candidate_id: slowCandId,
+                family: "ridge",
+                mean: 0.4,
+                std: 0.02,
+                mean_fit_seconds: 0.05,
+                baseline_delta: -0.1,
+                tied: false,
+              },
+              {
+                candidate_id: fastCandId,
+                family: "dummy",
+                mean: 0.5,
+                std: 0.02,
+                mean_fit_seconds: 0.01,
+                baseline_delta: 0.0,
+                tied: false,
+              },
+            ],
+            unranked: [],
+          },
+        });
+      },
+    );
+
+    let slowResolve: (() => void) | null = null;
+    const slowPromise = new Promise<void>((resolve) => {
+      slowResolve = resolve;
+    });
+
+    await page.route(`**/api/v1/candidates/*`, async (route) => {
+      const url = route.request().url();
+      if (url.includes(slowCandId)) {
+        await new Promise((r) => setTimeout(r, 1000));
+        await route.fulfill({
+          status: 200,
+          contentType: "application/json",
+          json: {
+            candidate_id: slowCandId,
+            task: "regression",
+            family: "ridge",
+            model_seed: 42,
+            split_sha256: "split-sha-12345",
+            primary_metric: "rmse",
+            direction: "minimize",
+            expected_fold_indices: [0],
+            folds: [],
+            summary: [],
+            total_seconds: 0.05,
+            run_config: null,
+            diagnostics: {
+              partition: "out_of_fold_training",
+              sample_count: 2,
+              points: [
+                {
+                  row_id: 1,
+                  fold_index: 0,
+                  truth: 1.0,
+                  prediction: 1.1,
+                  residual: -0.1,
+                },
+              ],
+              metrics: {
+                task: "regression",
+                sample_count: 2,
+                metrics: [],
+              },
+              roc_curve: [],
+              pr_curve: [],
+            },
+            eligible: true,
+          },
+        });
+        slowResolve?.();
+      } else if (url.includes(fastCandId)) {
+        await new Promise((r) => setTimeout(r, 50));
+        await route.fulfill({
+          status: 200,
+          contentType: "application/json",
+          json: {
+            candidate_id: fastCandId,
+            task: "regression",
+            family: "dummy",
+            model_seed: 42,
+            split_sha256: "split-sha-12345",
+            primary_metric: "rmse",
+            direction: "minimize",
+            expected_fold_indices: [0],
+            folds: [],
+            summary: [],
+            total_seconds: 0.01,
+            run_config: null,
+            diagnostics: {
+              partition: "out_of_fold_training",
+              sample_count: 2,
+              points: [
+                {
+                  row_id: 1,
+                  fold_index: 0,
+                  truth: 1.0,
+                  prediction: 0.5,
+                  residual: 0.5,
+                },
+              ],
+              metrics: {
+                task: "regression",
+                sample_count: 2,
+                metrics: [],
+              },
+              roc_curve: [],
+              pr_curve: [],
+            },
+            eligible: true,
+          },
+        });
+      }
+    });
+
+    await page.goto(
+      `/?api=${encodeURIComponent(apiBaseUrl)}&token=${encodeURIComponent(sessionToken)}#jobId=${testJobId}&experimentId=${testExpId}`,
+    );
+
+    await expect(page.locator("#cv-leaderboard-card")).toBeVisible();
+    await expect(page.locator("#inspection-empty")).toBeVisible();
+
+    // Keyboard selection test: Tab to inspect ridge button and trigger with Enter
+    await page.locator("#inspect-btn-ridge").focus();
+    await page.keyboard.press("Enter");
+
+    // Immediately click inspect dummy button (fast candidate) before slow ridge resolves
+    await page.locator("#inspect-btn-dummy").click();
+
+    // Fast candidate (dummy) should appear
+    await expect(page.locator("#inspection-candidate-id")).toHaveText(
+      fastCandId,
+      {
+        timeout: 5000,
+      },
+    );
+    await expect(page.locator("#inspection-candidate-family")).toHaveText("dummy");
+
+    // Wait for the slow ridge request to complete
+    await slowPromise;
+    // Wait brief interval to confirm no stale overwrite
+    await page.waitForTimeout(300);
+
+    // Verify inspection STILL shows fastCandId (dummy), NOT overwritten by stale ridge response
+    await expect(page.locator("#inspection-candidate-id")).toHaveText(fastCandId);
+    await expect(page.locator("#inspection-candidate-family")).toHaveText("dummy");
+
+    // Verify accessible table for predicted vs actual is accessible in the DOM
+    const predTable = page.locator("#pred-vs-actual-table");
+    await expect(predTable).toBeVisible();
+    await expect(predTable.locator(".actual-cell").first()).toHaveText("1.0000");
+    await expect(predTable.locator(".pred-cell").first()).toHaveText("0.5000");
+  });
+
+  test("(F1-inspection) [MOCKED] genuine token change invalidates pending candidate inspection request and old response cannot overwrite replacement state", async ({
+    page,
+  }) => {
+    const testJobId = "00000000-0000-0000-0000-000000000101";
+    const testExpId = "00000000-0000-0000-0000-000000000102";
+    const initialToken = sessionToken;
+    const replacementToken = "replacement-token-f1-test";
+    const initialCandId = "c-initial-mlp";
+    const replacementCandId = "c-replacement-ridge";
+
+    await page.route(`**/api/v1/jobs/${testJobId}`, async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        json: {
+          job_id: testJobId,
+          experiment_id: testExpId,
+          kind: "cv",
+          state: "completed",
+          cancel_requested: false,
+          stage: "completed",
+          created_at: new Date().toISOString(),
+          updated_at: new Date().toISOString(),
+          heartbeat_at: null,
+          safe_error: null,
+          progress: null,
+        },
+      });
+    });
+
+    await page.route(
+      `**/api/v1/experiments/${testExpId}/leaderboard`,
+      async (route) => {
+        const reqToken = route.request().headers()["x-modelarena-token"];
+        if (reqToken === initialToken) {
+          await route.fulfill({
+            status: 200,
+            contentType: "application/json",
+            json: {
+              experiment_id: testExpId,
+              job_id: testJobId,
+              primary_metric: "rmse",
+              direction: "minimize",
+              partition: "cross_validation_training",
+              ranked: [
+                {
+                  candidate_id: initialCandId,
+                  family: "mlp",
+                  mean: 0.25,
+                  std: 0.01,
+                  mean_fit_seconds: 1.5,
+                  baseline_delta: -0.15,
+                  tied: false,
+                },
+              ],
+              unranked: [],
+            },
+          });
+        } else if (reqToken === replacementToken) {
+          await route.fulfill({
+            status: 200,
+            contentType: "application/json",
+            json: {
+              experiment_id: testExpId,
+              job_id: testJobId,
+              primary_metric: "rmse",
+              direction: "minimize",
+              partition: "cross_validation_training",
+              ranked: [
+                {
+                  candidate_id: replacementCandId,
+                  family: "ridge",
+                  mean: 0.35,
+                  std: 0.02,
+                  mean_fit_seconds: 0.1,
+                  baseline_delta: -0.05,
+                  tied: false,
+                },
+              ],
+              unranked: [],
+            },
+          });
+        } else {
+          await route.fulfill({ status: 401, json: { message: "unauthorized" } });
+        }
+      },
+    );
+
+    let resolveOldInspection: (() => void) | null = null;
+    const oldInspectionPromise = new Promise<void>((resolve) => {
+      resolveOldInspection = resolve;
+    });
+
+    await page.route(`**/api/v1/candidates/*`, async (route) => {
+      const url = route.request().url();
+      if (url.includes(initialCandId)) {
+        await oldInspectionPromise;
+        await route.fulfill({
+          status: 200,
+          contentType: "application/json",
+          json: {
+            candidate_id: initialCandId,
+            task: "regression",
+            family: "mlp",
+            model_seed: 42,
+            split_sha256: "split-sha-12345",
+            primary_metric: "rmse",
+            direction: "minimize",
+            expected_fold_indices: [0],
+            folds: [
+              {
+                fold_index: 0,
+                validation_row_ids: [1, 2],
+                status: "completed",
+                fit_seconds: 1.2,
+                score_seconds: 0.1,
+                epochs_trained: 3,
+                best_epoch: 2,
+                stop_reason: "early_stopping",
+                loss_curve: [
+                  { epoch: 1, train_loss: 0.5, val_loss: 0.4 },
+                ],
+              },
+            ],
+            summary: [],
+            total_seconds: 1.3,
+            run_config: null,
+            diagnostics: {
+              partition: "out_of_fold_training",
+              sample_count: 2,
+              points: [
+                { row_id: 1, fold_index: 0, truth: 10.0, prediction: 9.8, residual: 0.2 },
+              ],
+              metrics: { task: "regression", sample_count: 2, metrics: [] },
+              roc_curve: [],
+              pr_curve: [],
+            },
+            eligible: true,
+          },
+        });
+      } else if (url.includes(replacementCandId)) {
+        await route.fulfill({
+          status: 200,
+          contentType: "application/json",
+          json: {
+            candidate_id: replacementCandId,
+            task: "regression",
+            family: "ridge",
+            model_seed: 42,
+            split_sha256: "split-sha-12345",
+            primary_metric: "rmse",
+            direction: "minimize",
+            expected_fold_indices: [0],
+            folds: [],
+            summary: [],
+            total_seconds: 0.1,
+            run_config: null,
+            diagnostics: {
+              partition: "out_of_fold_training",
+              sample_count: 2,
+              points: [
+                { row_id: 1, fold_index: 0, truth: 10.0, prediction: 10.1, residual: -0.1 },
+              ],
+              metrics: { task: "regression", sample_count: 2, metrics: [] },
+              roc_curve: [],
+              pr_curve: [],
+            },
+            eligible: true,
+          },
+        });
+      }
+    });
+
+    // Step 1: Load initial leaderboard and select candidate
+    await page.goto(
+      `/?api=${encodeURIComponent(apiBaseUrl)}&token=${encodeURIComponent(initialToken)}#jobId=${testJobId}&experimentId=${testExpId}`,
+    );
+
+    await expect(page.locator("#cv-leaderboard-card")).toBeVisible();
+    await expect(
+      page.locator("#ranked-candidates-table [data-family='mlp']"),
+    ).toBeVisible();
+
+    // Click Inspect to start initial candidate inspection (held pending)
+    await page.locator("#inspect-btn-mlp").click();
+    await expect(page.locator("#inspection-loading")).toBeVisible();
+
+    // Step 2: Change #token-input to a genuinely different token
+    await page.locator("#token-input").fill(replacementToken);
+
+    // Step 3: Allow replacement leaderboard to finish
+    await expect(
+      page.locator("#ranked-candidates-table [data-family='ridge']"),
+    ).toBeVisible();
+    await expect(
+      page.locator("#ranked-candidates-table [data-family='mlp']"),
+    ).not.toBeVisible();
+
+    // Step 4: Release OLD inspection response BEFORE clicking any new Inspect button
+    resolveOldInspection?.();
+    await page.waitForTimeout(300);
+
+    // Step 5: Assert old candidate is absent, no stale loading/error, empty inspection state shown
+    await expect(page.locator("#inspection-candidate-id")).not.toBeVisible();
+    await expect(page.locator("#inspection-loading")).not.toBeVisible();
+    await expect(page.locator("#inspection-error")).not.toBeVisible();
+    await expect(page.locator("#inspection-empty")).toBeVisible();
+
+    // Step 6: Inspect candidate from replacement leaderboard and verify returned ID and values
+    await page.locator("#inspect-btn-ridge").click();
+    await expect(page.locator("#candidate-inspection-card")).toBeVisible();
+    await expect(page.locator("#inspection-candidate-id")).toHaveText(replacementCandId);
+    await expect(page.locator("#inspection-candidate-family")).toHaveText("ridge");
+  });
+
+  test("(F1-inspection-whitespace) [MOCKED] whitespace-only token edit during pending inspection preserves request and allows completion", async ({
+    page,
+  }) => {
+    const testJobId = "00000000-0000-0000-0000-000000000103";
+    const testExpId = "00000000-0000-0000-0000-000000000104";
+    const testCandId = "c-ws-mlp";
+
+    await page.route(`**/api/v1/jobs/${testJobId}`, async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        json: {
+          job_id: testJobId,
+          experiment_id: testExpId,
+          kind: "cv",
+          state: "completed",
+          cancel_requested: false,
+          stage: "completed",
+          created_at: new Date().toISOString(),
+          updated_at: new Date().toISOString(),
+          heartbeat_at: null,
+          safe_error: null,
+          progress: null,
+        },
+      });
+    });
+
+    await page.route(
+      `**/api/v1/experiments/${testExpId}/leaderboard`,
+      async (route) => {
+        await route.fulfill({
+          status: 200,
+          contentType: "application/json",
+          json: {
+            experiment_id: testExpId,
+            job_id: testJobId,
+            primary_metric: "rmse",
+            direction: "minimize",
+            partition: "cross_validation_training",
+            ranked: [
+              {
+                candidate_id: testCandId,
+                family: "mlp",
+                mean: 0.25,
+                std: 0.01,
+                mean_fit_seconds: 1.5,
+                baseline_delta: -0.15,
+                tied: false,
+              },
+            ],
+            unranked: [],
+          },
+        });
+      },
+    );
+
+    let resolveInspection: (() => void) | null = null;
+    const inspectionPromise = new Promise<void>((resolve) => {
+      resolveInspection = resolve;
+    });
+
+    await page.route(`**/api/v1/candidates/${testCandId}`, async (route) => {
+      await inspectionPromise;
+      await route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        json: {
+          candidate_id: testCandId,
+          task: "regression",
+          family: "mlp",
+          model_seed: 42,
+          split_sha256: "split-sha-12345",
+          primary_metric: "rmse",
+          direction: "minimize",
+          expected_fold_indices: [0],
+          folds: [
+            {
+              fold_index: 0,
+              validation_row_ids: [1, 2],
+              status: "completed",
+              fit_seconds: 1.2,
+              score_seconds: 0.1,
+              epochs_trained: 3,
+              best_epoch: 2,
+              stop_reason: "early_stopping",
+              loss_curve: [
+                { epoch: 1, train_loss: 0.5, val_loss: 0.4 },
+              ],
+            },
+          ],
+          summary: [],
+          total_seconds: 1.3,
+          run_config: null,
+          diagnostics: {
+            partition: "out_of_fold_training",
+            sample_count: 2,
+            points: [],
+            metrics: { task: "regression", sample_count: 2, metrics: [] },
+            roc_curve: [],
+            pr_curve: [],
+          },
+          eligible: true,
+        },
+      });
+    });
+
+    await page.goto(
+      `/?api=${encodeURIComponent(apiBaseUrl)}&token=${encodeURIComponent(sessionToken)}#jobId=${testJobId}&experimentId=${testExpId}`,
+    );
+
+    await expect(page.locator("#cv-leaderboard-card")).toBeVisible();
+    await page.locator("#inspect-btn-mlp").click();
+    await expect(page.locator("#inspection-loading")).toBeVisible();
+
+    // Whitespace-only edit: append trailing space to #token-input
+    await page.locator("#token-input").fill(`${sessionToken} `);
+
+    // Release inspection response
+    resolveInspection?.();
+
+    // Verify candidate inspection finishes successfully (neither reset nor stranded in loading)
+    await expect(page.locator("#candidate-inspection-card")).toBeVisible();
+    await expect(page.locator("#inspection-candidate-id")).toHaveText(testCandId);
+    await expect(page.locator("#inspection-candidate-family")).toHaveText("mlp");
+    await expect(page.locator("#inspection-loading")).not.toBeVisible();
+  });
 });
 
 test.describe("D24a: Real Worker Leaderboard Tests", () => {
@@ -1067,10 +2156,214 @@ test.describe("D24a: Real Worker Leaderboard Tests", () => {
     for (const req of allRequests) {
       const url = req.url;
 
-      // STRICT REQUIREMENT: No request anywhere refers to holdout
+      // STRICT REQUIREMENT: No request anywhere refers to holdout or finalization
       expect(url.toLowerCase()).not.toContain("holdout");
+      expect(url.toLowerCase()).not.toContain("finalization");
 
       // For backend API requests, ensure they match only allowed routes
+      if (url.startsWith(apiBaseUrl)) {
+        const urlPath = new URL(url).pathname;
+        const matched = allowedApiRegexes.some((regex) => regex.test(urlPath));
+        expect(
+          matched,
+          `Request to backend path ${urlPath} must match allowed routes`,
+        ).toBe(true);
+      }
+    }
+  });
+
+  test("(R1) REAL: inspect completed MLP and classical regression candidate; compare displayed/table loss and diagnostic values with direct GET candidate responses; verify no holdout or finalization requests", async ({
+    page,
+  }) => {
+    test.setTimeout(60000);
+
+    const r1Requests: Array<{ url: string; method: string }> = [];
+    page.on("request", (req) => {
+      r1Requests.push({ url: req.url(), method: req.method() });
+    });
+
+    // Fetch the ground-truth leaderboard directly from backend API
+    const res = await fetch(
+      `${apiBaseUrl}/api/v1/experiments/${sharedExperimentId}/leaderboard`,
+      {
+        headers: { "X-ModelArena-Token": sessionToken },
+      },
+    );
+    expect(res.status).toBe(200);
+    const lb = await res.json();
+    expect(lb.ranked.length).toBeGreaterThan(0);
+
+    // Find MLP and a completed classical candidate (e.g. ridge, dummy, random_forest)
+    const mlpEntry = lb.ranked.find((e: any) => e.family === "mlp");
+    const classicalEntry = lb.ranked.find((e: any) => e.family !== "mlp");
+    expect(mlpEntry).toBeDefined();
+    expect(classicalEntry).toBeDefined();
+
+    // Fetch direct GET candidate responses for ground truth verification
+    const mlpRes = await fetch(
+      `${apiBaseUrl}/api/v1/candidates/${mlpEntry.candidate_id}`,
+      {
+        headers: { "X-ModelArena-Token": sessionToken },
+      },
+    );
+    expect(mlpRes.status).toBe(200);
+    const mlpDetails = await mlpRes.json();
+
+    const classicalRes = await fetch(
+      `${apiBaseUrl}/api/v1/candidates/${classicalEntry.candidate_id}`,
+      {
+        headers: { "X-ModelArena-Token": sessionToken },
+      },
+    );
+    expect(classicalRes.status).toBe(200);
+    const classicalDetails = await classicalRes.json();
+
+    // Navigate to comparison page
+    await page.goto(
+      `/?api=${encodeURIComponent(apiBaseUrl)}&token=${encodeURIComponent(sessionToken)}#jobId=${sharedJobId}&experimentId=${sharedExperimentId}`,
+    );
+
+    await expect(page.locator("#cv-leaderboard-card")).toBeVisible();
+    await expect(page.locator("#ranked-candidates-table")).toBeVisible();
+
+    // Inspect MLP candidate
+    await page.locator(`#inspect-btn-${mlpEntry.family}`).click();
+    await expect(page.locator("#candidate-inspection-card")).toBeVisible();
+    await expect(page.locator("#inspection-candidate-id")).toHaveText(
+      mlpDetails.candidate_id,
+    );
+    await expect(page.locator("#inspection-candidate-family")).toHaveText("mlp");
+    await expect(page.locator("#inspection-candidate-seed")).toHaveText(
+      String(mlpDetails.model_seed),
+    );
+    await expect(page.locator("#diagnostics-partition")).toHaveText(
+      "out_of_fold_training",
+    );
+
+    // Assert known completed MLP fixture has required first fold and nonempty loss_curve (F2)
+    expect(mlpDetails.folds).toBeDefined();
+    expect(mlpDetails.folds.length).toBeGreaterThan(0);
+    const fold0 = mlpDetails.folds[0];
+    expect(fold0).toBeDefined();
+    expect(fold0.loss_curve).toBeDefined();
+    expect(Array.isArray(fold0.loss_curve)).toBe(true);
+    expect(fold0.loss_curve.length).toBeGreaterThan(0);
+
+    // Verify Fold 0 MLP loss curve table against direct GET response (unconditional)
+    await expect(page.locator("#active-fold-index")).toHaveText("0");
+    const fold0Table = page.locator("#loss-curve-table-fold-0");
+    await expect(fold0Table).toBeVisible();
+
+    // Check first epoch and last epoch in table
+    const firstEpoch = fold0.loss_curve[0];
+    const lastEpoch = fold0.loss_curve[fold0.loss_curve.length - 1];
+
+    await expect(
+      fold0Table.locator(
+        `tr[data-epoch='${firstEpoch.epoch}'] .train-loss-cell`,
+      ),
+    ).toHaveText(firstEpoch.train_loss.toFixed(6));
+    await expect(
+      fold0Table.locator(
+        `tr[data-epoch='${firstEpoch.epoch}'] .val-loss-cell`,
+      ),
+    ).toHaveText(firstEpoch.val_loss.toFixed(6));
+
+    await expect(
+      fold0Table.locator(
+        `tr[data-epoch='${lastEpoch.epoch}'] .train-loss-cell`,
+      ),
+    ).toHaveText(lastEpoch.train_loss.toFixed(6));
+    await expect(
+      fold0Table.locator(
+        `tr[data-epoch='${lastEpoch.epoch}'] .val-loss-cell`,
+      ),
+    ).toHaveText(lastEpoch.val_loss.toFixed(6));
+
+    // Assert MLP candidate has non-null diagnostics with nonempty points (F2)
+    expect(mlpDetails.diagnostics).toBeDefined();
+    expect(mlpDetails.diagnostics).not.toBeNull();
+    expect(Array.isArray(mlpDetails.diagnostics.points)).toBe(true);
+    expect(mlpDetails.diagnostics.points.length).toBeGreaterThan(0);
+
+    // Verify regression diagnostic points table for MLP against direct GET response (unconditional)
+    const predTable = page.locator("#pred-vs-actual-table");
+    await expect(predTable).toBeVisible();
+
+    const firstPoint = mlpDetails.diagnostics.points[0];
+    const row = predTable.locator(`tr[data-row-id='${firstPoint.row_id}']`);
+    await expect(row.locator(".actual-cell")).toHaveText(
+      firstPoint.truth.toFixed(4),
+    );
+    await expect(row.locator(".pred-cell")).toHaveText(
+      firstPoint.prediction.toFixed(4),
+    );
+
+    const resTable = page.locator("#residual-vs-pred-table");
+    await expect(resTable).toBeVisible();
+    const resRow = resTable.locator(`tr[data-row-id='${firstPoint.row_id}']`);
+    await expect(resRow.locator(".pred-cell")).toHaveText(
+      firstPoint.prediction.toFixed(4),
+    );
+    await expect(resRow.locator(".residual-cell")).toHaveText(
+      firstPoint.residual.toFixed(4),
+    );
+
+    // Now inspect Classical candidate
+    await page.locator(`#inspect-btn-${classicalEntry.family}`).click();
+    await expect(page.locator("#inspection-candidate-id")).toHaveText(
+      classicalDetails.candidate_id,
+    );
+    await expect(page.locator("#inspection-candidate-family")).toHaveText(
+      classicalEntry.family,
+    );
+
+    // Verify classical candidate has honest not-applicable state for loss curves
+    await expect(page.locator("#loss-curve-not-applicable")).toBeVisible();
+    await expect(page.locator("#loss-curve-not-applicable")).toContainText(
+      "Classical models do not produce epoch loss curves",
+    );
+
+    // Assert classical candidate has non-null diagnostics with nonempty points (F2)
+    expect(classicalDetails.diagnostics).toBeDefined();
+    expect(classicalDetails.diagnostics).not.toBeNull();
+    expect(Array.isArray(classicalDetails.diagnostics.points)).toBe(true);
+    expect(classicalDetails.diagnostics.points.length).toBeGreaterThan(0);
+
+    // Verify regression diagnostics points for classical candidate (unconditional)
+    const classicalPredTable = page.locator("#pred-vs-actual-table");
+    await expect(classicalPredTable).toBeVisible();
+
+    const firstClassicalPoint = classicalDetails.diagnostics.points[0];
+    const classicalRow = classicalPredTable.locator(
+      `tr[data-row-id='${firstClassicalPoint.row_id}']`,
+    );
+    await expect(classicalRow.locator(".actual-cell")).toHaveText(
+      firstClassicalPoint.truth.toFixed(4),
+    );
+    await expect(classicalRow.locator(".pred-cell")).toHaveText(
+      firstClassicalPoint.prediction.toFixed(4),
+    );
+
+    // Audit requests for this test
+    const allRequests = [...recordedRequests, ...r1Requests];
+    const allowedApiRegexes = [
+      /\/health$/,
+      /\/api\/v1\/datasets$/,
+      /\/api\/v1\/datasets\/[^/]+\/configurations$/,
+      /\/api\/v1\/configurations\/[^/]+\/profile$/,
+      /\/api\/v1\/experiments$/,
+      /\/api\/v1\/experiments\/[^/]+\/jobs$/,
+      /\/api\/v1\/jobs\/[^/]+$/,
+      /\/api\/v1\/experiments\/[^/]+\/leaderboard$/,
+      /\/api\/v1\/candidates\/[^/]+$/,
+    ];
+
+    for (const req of allRequests) {
+      const url = req.url;
+      expect(url.toLowerCase()).not.toContain("holdout");
+      expect(url.toLowerCase()).not.toContain("finalization");
+
       if (url.startsWith(apiBaseUrl)) {
         const urlPath = new URL(url).pathname;
         const matched = allowedApiRegexes.some((regex) => regex.test(urlPath));

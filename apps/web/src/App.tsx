@@ -13,7 +13,9 @@ import {
   Table,
 } from "lucide-react";
 import { createApiClient, ApiError } from "./lib/api";
+import { CandidateInspection } from "./features/inspection/CandidateInspection";
 import type {
+  CandidateResponse,
   ConfigurationInput,
   ConfigurationResponse,
   DatasetResponse,
@@ -250,6 +252,64 @@ export function App(): React.JSX.Element {
   const leaderboardFetchedJobRef = useRef<string | null>(null);
   const leaderboardRequestIdRef = useRef<number>(0);
 
+  // D24b: Candidate Inspection State
+  const [selectedCandidateId, setSelectedCandidateId] = useState<string | null>(null);
+  const [candidateDetails, setCandidateDetails] = useState<CandidateResponse | null>(null);
+  const [candidateLoading, setCandidateLoading] = useState<boolean>(false);
+  const [candidateError, setCandidateError] = useState<string | null>(null);
+  const candidateRequestIdRef = useRef<number>(0);
+
+  const resetCandidateInspection = () => {
+    candidateRequestIdRef.current++;
+    setSelectedCandidateId(null);
+    setCandidateDetails(null);
+    setCandidateLoading(false);
+    setCandidateError(null);
+  };
+
+  // D24b-fix: Invalidate pending candidate inspection requests and reset state on effective token change
+  const effectiveToken = token.trim();
+  const prevEffectiveTokenRef = useRef<string>(effectiveToken);
+
+  useEffect(() => {
+    if (prevEffectiveTokenRef.current !== effectiveToken) {
+      prevEffectiveTokenRef.current = effectiveToken;
+      resetCandidateInspection();
+    }
+  }, [effectiveToken]);
+
+  const handleSelectCandidate = (candidateId: string) => {
+    if (selectedCandidateId === candidateId && candidateDetails) {
+      return;
+    }
+    setSelectedCandidateId(candidateId);
+    setCandidateDetails(null);
+    setCandidateError(null);
+    setCandidateLoading(true);
+
+    const currentReqId = ++candidateRequestIdRef.current;
+    const currentToken = token.trim();
+    const client = createApiClient({
+      baseUrl,
+      getToken: () => currentToken,
+    });
+
+    client
+      .getCandidate(candidateId)
+      .then((details) => {
+        if (currentReqId === candidateRequestIdRef.current) {
+          setCandidateDetails(details);
+          setCandidateLoading(false);
+        }
+      })
+      .catch((err) => {
+        if (currentReqId === candidateRequestIdRef.current) {
+          setCandidateError(err.message || "Failed to load candidate details");
+          setCandidateLoading(false);
+        }
+      });
+  };
+
   // In-flight guard, experiment caching, and idempotency tracking (D23a-fix)
   const inFlightRef = useRef<boolean>(false);
   const experimentIdRef = useRef<{
@@ -292,9 +352,10 @@ export function App(): React.JSX.Element {
         .then((job) => {
           if (active) {
             setLeaderboard(null);
-      setLeaderboardError(null);
-      setUnrankedReasons({});
-      leaderboardFetchedJobRef.current = null;
+            setLeaderboardError(null);
+            setUnrankedReasons({});
+            resetCandidateInspection();
+            leaderboardFetchedJobRef.current = null;
 
       setEnqueuedExperiment({
               experimentId: job.experiment_id,
@@ -440,6 +501,7 @@ export function App(): React.JSX.Element {
           urlHash.experimentId || enqueuedExperiment.experimentId;
         if (expectedExpId && lb.experiment_id !== expectedExpId) {
           setLeaderboard(null);
+          resetCandidateInspection();
           setLeaderboardError(
             `Experiment ID mismatch: URL contains "${expectedExpId}", but server returned "${lb.experiment_id}".`,
           );
@@ -499,6 +561,7 @@ export function App(): React.JSX.Element {
           return;
         }
         setLeaderboard(null);
+        resetCandidateInspection();
         if (err instanceof ApiError) {
           setLeaderboardError(
             `Error ${err.status} (${err.code}): ${err.message}`,
@@ -558,6 +621,7 @@ export function App(): React.JSX.Element {
       setLeaderboard(null);
       setLeaderboardError(null);
       setUnrankedReasons({});
+      resetCandidateInspection();
       leaderboardFetchedJobRef.current = null;
 
       setEnqueuedExperiment({
@@ -673,6 +737,7 @@ export function App(): React.JSX.Element {
       setLeaderboard(null);
       setLeaderboardError(null);
       setUnrankedReasons({});
+      resetCandidateInspection();
       leaderboardFetchedJobRef.current = null;
       setEnqueuedExperiment((prev) => {
         if (!prev) return null;
@@ -1023,6 +1088,7 @@ export function App(): React.JSX.Element {
       setLeaderboard(null);
       setLeaderboardError(null);
       setUnrankedReasons({});
+      resetCandidateInspection();
       leaderboardFetchedJobRef.current = null;
 
       setEnqueuedExperiment({
@@ -2403,6 +2469,7 @@ export function App(): React.JSX.Element {
                               Mean Fit Time
                             </th>
                             <th className="py-2 px-3 font-semibold">Status</th>
+                            <th className="py-2 px-3 font-semibold">Inspect</th>
                           </tr>
                         </thead>
                         <tbody className="divide-y text-slate-700">
@@ -2478,6 +2545,25 @@ export function App(): React.JSX.Element {
                                   Completed
                                 </Badge>
                               </td>
+                              <td className="py-2.5 px-3">
+                                <Button
+                                  id={`inspect-btn-${entry.family}`}
+                                  data-testid={`inspect-btn-${entry.family}`}
+                                  variant={
+                                    selectedCandidateId === entry.candidate_id
+                                      ? "default"
+                                      : "outline"
+                                  }
+                                  size="sm"
+                                  onClick={() =>
+                                    handleSelectCandidate(entry.candidate_id)
+                                  }
+                                  className="h-7 text-xs font-medium"
+                                  aria-label={`Inspect ${entry.family} candidate`}
+                                >
+                                  Inspect
+                                </Button>
+                              </td>
                             </tr>
                           ))}
                         </tbody>
@@ -2528,6 +2614,9 @@ export function App(): React.JSX.Element {
                                   <th className="py-2 px-3 font-semibold">
                                     Mean Fit Time
                                   </th>
+                                  <th className="py-2 px-3 font-semibold">
+                                    Inspect
+                                  </th>
                                 </tr>
                               </thead>
                               <tbody className="divide-y text-slate-700">
@@ -2575,6 +2664,25 @@ export function App(): React.JSX.Element {
                                     <td className="py-2.5 px-3 font-mono text-slate-400">
                                       null
                                     </td>
+                                    <td className="py-2.5 px-3">
+                                      <Button
+                                        id={`inspect-btn-${entry.family}`}
+                                        data-testid={`inspect-btn-${entry.family}`}
+                                        variant={
+                                          selectedCandidateId === entry.candidate_id
+                                            ? "default"
+                                            : "outline"
+                                        }
+                                        size="sm"
+                                        onClick={() =>
+                                          handleSelectCandidate(entry.candidate_id)
+                                        }
+                                        className="h-7 text-xs font-medium"
+                                        aria-label={`Inspect ${entry.family} candidate`}
+                                      >
+                                        Inspect
+                                      </Button>
+                                    </td>
                                   </tr>
                                 ))}
                               </tbody>
@@ -2587,6 +2695,27 @@ export function App(): React.JSX.Element {
             </CardContent>
           </Card>
         )}
+
+        {/* D24b: Candidate Inspection */}
+        {leaderboard &&
+          !leaderboardLoading &&
+          !leaderboardError &&
+          leaderboard.job_id !== null &&
+          (leaderboard.ranked.length > 0 ||
+            (leaderboard.unranked && leaderboard.unranked.length > 0)) && (
+            <CandidateInspection
+              candidate={candidateDetails}
+              loading={candidateLoading}
+              error={candidateError}
+              onClearSelection={() => {
+                candidateRequestIdRef.current++;
+                setSelectedCandidateId(null);
+                setCandidateDetails(null);
+                setCandidateLoading(false);
+                setCandidateError(null);
+              }}
+            />
+          )}
       </main>
     </div>
   );
