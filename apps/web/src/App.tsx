@@ -183,14 +183,19 @@ export function App(): React.JSX.Element {
 
   // In-flight guard, experiment caching, and idempotency tracking (D23a-fix)
   const inFlightRef = useRef<boolean>(false);
-  const experimentIdRef = useRef<string | null>(null);
+  const experimentIdRef = useRef<{
+    experimentId: string;
+    primaryMetric: string;
+    modelSeed: number;
+  } | null>(null);
   const idempotencyKeyRef = useRef<string | null>(null);
-  const [, setCreatedExperimentId] = useState<string | null>(null);
 
   const resetIntent = () => {
+    if (inFlightRef.current) {
+      return;
+    }
     experimentIdRef.current = null;
     idempotencyKeyRef.current = null;
-    setCreatedExperimentId(null);
   };
 
   const submittedTask: TaskType | undefined =
@@ -493,34 +498,37 @@ export function App(): React.JSX.Element {
         idempotencyKeyRef.current = `job-${Date.now()}-${Math.random().toString(36).substring(2, 9)}`;
       }
 
-      let expId = experimentIdRef.current;
-      if (!expId) {
+      let expRecord = experimentIdRef.current;
+      if (!expRecord) {
         const expInput: ExperimentInput = {
           configuration_id: configuration.configuration_id,
           primary_metric: primaryMetric,
           model_seed: parsedSeed,
         };
         const expRes = await client.createExperiment(expInput);
-        expId = expRes.experiment_id;
-        experimentIdRef.current = expId;
-        setCreatedExperimentId(expId);
+        expRecord = {
+          experimentId: expRes.experiment_id,
+          primaryMetric: expInput.primary_metric || primaryMetric,
+          modelSeed: parsedSeed,
+        };
+        experimentIdRef.current = expRecord;
       }
 
       const jobRes = await client.enqueueJob(
-        expId,
+        expRecord.experimentId,
         idempotencyKeyRef.current,
       );
 
       setEnqueuedExperiment({
-        experimentId: expId,
-        primaryMetric: primaryMetric,
-        modelSeed: parsedSeed,
+        experimentId: expRecord.experimentId,
+        primaryMetric: expRecord.primaryMetric,
+        modelSeed: expRecord.modelSeed,
         job: jobRes,
       });
 
       updateUrlHash({
         configId: configuration.configuration_id,
-        experimentId: expId,
+        experimentId: expRecord.experimentId,
         jobId: jobRes.job_id,
       });
     } catch (err) {
@@ -705,6 +713,7 @@ export function App(): React.JSX.Element {
                 id="dataset-file-input"
                 type="file"
                 accept=".csv,text/csv"
+                disabled={uploading || enqueuing}
                 onChange={(e) => {
                   const file = e.target.files?.[0] || null;
                   setSelectedFile(file);
@@ -729,7 +738,7 @@ export function App(): React.JSX.Element {
             <Button
               id="upload-button"
               onClick={handleUpload}
-              disabled={uploading || !selectedFile}
+              disabled={uploading || !selectedFile || enqueuing}
             >
               {uploading ? "Uploading..." : "Upload CSV"}
             </Button>
@@ -838,6 +847,7 @@ export function App(): React.JSX.Element {
                   <select
                     id="target-select"
                     value={target}
+                    disabled={configuring || enqueuing}
                     onChange={(e) => handleTargetChange(e.target.value)}
                     className="flex h-10 w-full rounded-md border border-input bg-background px-3 py-2 text-sm ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
                   >
@@ -859,6 +869,7 @@ export function App(): React.JSX.Element {
                   <select
                     id="task-select"
                     value={task}
+                    disabled={configuring || enqueuing}
                     onChange={(e) => handleTaskChange(e.target.value as TaskType)}
                     className="flex h-10 w-full rounded-md border border-input bg-background px-3 py-2 text-sm ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
                   >
@@ -881,6 +892,7 @@ export function App(): React.JSX.Element {
                   <Input
                     id="positive-label-input"
                     value={positiveLabel}
+                    disabled={configuring || enqueuing}
                     onChange={(e) => setPositiveLabel(e.target.value)}
                     placeholder="Enter positive class value representation (e.g. 1, true, yes)"
                     className="text-xs"
@@ -917,6 +929,7 @@ export function App(): React.JSX.Element {
                               type="checkbox"
                               id={`feature-check-${col}`}
                               checked={conf.included}
+                              disabled={configuring || enqueuing}
                               onChange={(e) => {
                                 setFeatureSelection((prev) => ({
                                   ...prev,
@@ -946,7 +959,7 @@ export function App(): React.JSX.Element {
                             <select
                               id={`feature-dtype-${col}`}
                               value={conf.dtype}
-                              disabled={!conf.included}
+                              disabled={!conf.included || configuring || enqueuing}
                               onChange={(e) => {
                                 setFeatureSelection((prev) => ({
                                   ...prev,
@@ -976,6 +989,7 @@ export function App(): React.JSX.Element {
                     type="checkbox"
                     id="acknowledge-duplicates-checkbox"
                     checked={acknowledgeDuplicates}
+                    disabled={configuring || enqueuing}
                     onChange={(e) => setAcknowledgeDuplicates(e.target.checked)}
                     className="mt-0.5 h-4 w-4 rounded border-amber-400 text-amber-600 focus:ring-amber-500"
                   />
@@ -1021,7 +1035,7 @@ export function App(): React.JSX.Element {
               <Button
                 id="submit-config-button"
                 onClick={handleSubmitConfiguration}
-                disabled={configuring}
+                disabled={configuring || enqueuing}
               >
                 {configuring ? "Processing..." : "Submit Configuration"}
               </Button>
@@ -1247,6 +1261,7 @@ export function App(): React.JSX.Element {
                   <select
                     id="primary-metric-select"
                     value={primaryMetric}
+                    disabled={enqueuing}
                     onChange={(e) => handleMetricChange(e.target.value)}
                     className="flex h-10 w-full rounded-md border border-input bg-background px-3 py-2 text-sm ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
                   >
@@ -1282,6 +1297,7 @@ export function App(): React.JSX.Element {
                     min="0"
                     max="4294967295"
                     value={modelSeed}
+                    disabled={enqueuing}
                     onChange={(e) => handleSeedChange(e.target.value)}
                     className="text-xs font-mono"
                   />
@@ -1380,14 +1396,25 @@ export function App(): React.JSX.Element {
                 </Alert>
               )}
 
-              {/* Worker Offline Alert */}
+              {/* Worker Status Alert */}
               {health && health.worker !== "available" && (
                 <Alert variant="warning" id="worker-offline-alert">
                   <AlertCircle className="h-4 w-4" />
-                  <AlertTitle>Worker Not Detected</AlertTitle>
+                  <AlertTitle>
+                    {health.worker === "not_detected"
+                      ? "Worker Not Detected"
+                      : "Worker Status Unknown"}
+                  </AlertTitle>
                   <AlertDescription className="text-xs">
-                    Worker status is "{health.worker}". Enqueued jobs will remain in
-                    "queued" status until an application worker process is launched.
+                    {health.worker === "not_detected" ? (
+                      <>
+                        Worker status is "{health.worker}". Enqueued jobs will
+                        remain in "queued" status until an application worker
+                        process is launched.
+                      </>
+                    ) : (
+                      "Worker status unknown: the application could not determine whether a worker is running. A queued job stays queued until a worker claims it."
+                    )}
                   </AlertDescription>
                 </Alert>
               )}
@@ -1510,9 +1537,16 @@ export function App(): React.JSX.Element {
                   id="job-worker-offline-note"
                   className="rounded-md border border-amber-200 bg-amber-50/60 p-3 text-xs text-amber-900"
                 >
-                  Worker is offline ({health.worker}). Job will remain in "
-                  {enqueuedExperiment.job.state}" state until an application worker
-                  process is running. No ETA or artificial progress is fabricated.
+                  {health.worker === "not_detected" ? (
+                    <>
+                      Worker is offline ({health.worker}). Job will remain in "
+                      {enqueuedExperiment.job.state}" state until an application
+                      worker process is running. No ETA or artificial progress
+                      is fabricated.
+                    </>
+                  ) : (
+                    "Worker status unknown: the application could not determine whether a worker is running. A queued job stays queued until a worker claims it."
+                  )}
                 </div>
               )}
 

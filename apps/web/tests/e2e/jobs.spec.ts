@@ -401,6 +401,13 @@ test.describe("D23a: Experiment Configuration & Enqueue", () => {
       await route.continue();
     });
 
+    let jobRequestCount = 0;
+    page.on("request", (req) => {
+      if (req.method() === "POST" && req.url().includes("/jobs")) {
+        jobRequestCount++;
+      }
+    });
+
     const enqueueButton = page.locator("#enqueue-experiment-button");
     await enqueueButton.click();
 
@@ -411,9 +418,10 @@ test.describe("D23a: Experiment Configuration & Enqueue", () => {
       "Request validation failed.",
     );
 
-    // Assert no enqueued card appears
+    // Assert no enqueued card appears and no job request was sent
     await expect(page.locator("#enqueued-experiment-card")).not.toBeVisible();
     await expect(enqueueButton).toBeEnabled();
+    expect(jobRequestCount).toBe(0);
   });
 
   test("5. Task switch mismatch disables enqueue and preserves configuration options", async ({
@@ -467,8 +475,20 @@ test.describe("D23a: Experiment Configuration & Enqueue", () => {
       fileName: "data_reg_feasibility.csv",
     });
 
+    let postRequests = 0;
+    page.on("request", (req) => {
+      if (req.method() === "POST" && req.url().includes("/api/v1/experiments")) {
+        postRequests++;
+      }
+    });
+
     const seedInput = page.locator("#model-seed-input");
     const enqueueButton = page.locator("#enqueue-experiment-button");
+
+    // Empty seed
+    await seedInput.fill("");
+    await expect(page.locator("#seed-error")).toBeVisible();
+    await expect(enqueueButton).toBeDisabled();
 
     // Invalid negative seed
     await seedInput.fill("-1");
@@ -493,8 +513,9 @@ test.describe("D23a: Experiment Configuration & Enqueue", () => {
     await expect(page.locator("#seed-error")).not.toBeVisible();
     await expect(enqueueButton).toBeEnabled();
 
-    // Verify enqueued card did not appear
+    // Verify enqueued card did not appear and no experiment requests were sent
     await expect(page.locator("#enqueued-experiment-card")).not.toBeVisible();
+    expect(postRequests).toBe(0);
   });
 
   test("7. Worker-offline state is shown", async ({ page }) => {
@@ -567,5 +588,219 @@ test.describe("D23a: Experiment Configuration & Enqueue", () => {
     });
     expect(storageCheck.localKeys.length).toBe(0);
     expect(storageCheck.sessionKeys.length).toBe(0);
+  });
+
+  test("9. Delayed create disables controls and preserves experiment parameters through retry", async ({
+    page,
+  }) => {
+    await setupConfiguredDataset(page, {
+      task: "regression",
+      fileName: "data_reg_delayed.csv",
+    });
+
+    const metricSelect = page.locator("#primary-metric-select");
+    const seedInput = page.locator("#model-seed-input");
+    const enqueueButton = page.locator("#enqueue-experiment-button");
+
+    let capturedJobBody: any = null;
+    let capturedExpBody: any = null;
+
+    page.on("request", (req) => {
+      if (req.method() === "POST") {
+        if (
+          req.url().includes("/api/v1/experiments") &&
+          !req.url().includes("/jobs")
+        ) {
+          try {
+            capturedExpBody = req.postDataJSON();
+          } catch {}
+        } else if (req.url().includes("/jobs")) {
+          try {
+            capturedJobBody = req.postDataJSON();
+          } catch {}
+        }
+      }
+    });
+
+    // Delay the first POST /api/v1/experiments response by about 1 s
+    await page.route("**/api/v1/experiments", async (route) => {
+      if (
+        route.request().method() === "POST" &&
+        !route.request().url().includes("/jobs")
+      ) {
+        await new Promise((r) => setTimeout(r, 1000));
+      }
+      await route.continue();
+    });
+
+    await enqueueButton.click();
+
+    // During the delay, assert the metric select, the seed input and the enqueue control are disabled
+    await expect(metricSelect).toBeDisabled();
+    await expect(seedInput).toBeDisabled();
+    await expect(enqueueButton).toBeDisabled();
+
+    // After it finishes, assert enqueued card appears
+    await expect(page.locator("#enqueued-experiment-card")).toBeVisible();
+
+    // Assert the POST .../jobs body has a non-empty string idempotency_key
+    expect(capturedJobBody).toBeTruthy();
+    expect(typeof capturedJobBody.idempotency_key).toBe("string");
+    expect(capturedJobBody.idempotency_key.trim().length).toBeGreaterThan(0);
+
+    // Assert card shows the metric that was sent in the POST /api/v1/experiments body
+    expect(capturedExpBody).toBeTruthy();
+    const frozenMetric = (
+      await page.locator("#enqueued-primary-metric").innerText()
+    ).trim();
+    expect(frozenMetric).toBe(capturedExpBody.primary_metric);
+
+    // Also run the failed-then-retry variant and assert one experiment request in total
+    await page.unroute("**/api/v1/experiments");
+
+    await setupConfiguredDataset(page, {
+      task: "regression",
+      fileName: "data_reg_delayed_retry.csv",
+    });
+
+    let delayedExpCount = 0;
+    let jobCallCount = 0;
+
+    page.on("request", (req) => {
+      if (
+        req.method() === "POST" &&
+        req.url().includes("/api/v1/experiments") &&
+        !req.url().includes("/jobs")
+      ) {
+        delayedExpCount++;
+      }
+    });
+
+    // Delay experiment create by 1s
+    await page.route("**/api/v1/experiments", async (route) => {
+      if (
+        route.request().method() === "POST" &&
+        !route.request().url().includes("/jobs")
+      ) {
+        await new Promise((r) => setTimeout(r, 1000));
+      }
+      await route.continue();
+    });
+
+    // Fail first POST .../jobs with 500
+    await page.route("**/api/v1/experiments/*/jobs", async (route) => {
+      if (route.request().method() === "POST") {
+        jobCallCount++;
+        if (jobCallCount === 1) {
+          await route.fulfill({
+            status: 500,
+            contentType: "application/json",
+            body: JSON.stringify({
+              error: {
+                code: "internal_error",
+                message: "The request could not be completed.",
+              },
+            }),
+          });
+          return;
+        }
+      }
+      await route.continue();
+    });
+
+    const retryBtn = page.locator("#enqueue-experiment-button");
+    await retryBtn.click();
+
+    // Verify error is displayed and button re-enabled
+    await expect(page.locator("#enqueue-error")).toBeVisible();
+    await expect(retryBtn).toBeEnabled();
+
+    // Retry
+    await retryBtn.click();
+    await expect(page.locator("#enqueued-experiment-card")).toBeVisible();
+
+    // Assert exactly one experiment request in total across failure and retry
+    expect(delayedExpCount).toBe(1);
+  });
+
+  test("10. Neutral worker wording for unknown, available, and not_detected states", async ({
+    page,
+  }) => {
+    // 1. Worker unknown: neutral wording, no "offline" in alert or job note
+    await page.route("**/health", async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          api_version: "v1",
+          storage: "available",
+          worker: "unknown",
+        }),
+      });
+    });
+
+    await setupConfiguredDataset(page, {
+      task: "regression",
+      fileName: "data_reg_worker_unknown.csv",
+    });
+
+    const alertNotice = page.locator("#worker-offline-alert");
+    await expect(alertNotice).toBeVisible();
+    await expect(alertNotice).toContainText(
+      "Worker status unknown: the application could not determine whether a worker is running. A queued job stays queued until a worker claims it.",
+    );
+    await expect(alertNotice).not.toContainText("offline");
+
+    await page.locator("#enqueue-experiment-button").click();
+    await expect(page.locator("#enqueued-experiment-card")).toBeVisible();
+
+    const jobNote = page.locator("#job-worker-offline-note");
+    await expect(jobNote).toBeVisible();
+    await expect(jobNote).toContainText(
+      "Worker status unknown: the application could not determine whether a worker is running. A queued job stays queued until a worker claims it.",
+    );
+    await expect(jobNote).not.toContainText("offline");
+
+    // 2. Worker available: no warning
+    await page.unroute("**/health");
+    await page.route("**/health", async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          api_version: "v1",
+          storage: "available",
+          worker: "available",
+        }),
+      });
+    });
+
+    await page.locator("#check-health-button").click();
+    await expect(page.locator("#worker-offline-alert")).not.toBeVisible();
+    await expect(page.locator("#job-worker-offline-note")).not.toBeVisible();
+
+    // 3. Worker not_detected: existing wording
+    await page.unroute("**/health");
+    await page.route("**/health", async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          api_version: "v1",
+          storage: "available",
+          worker: "not_detected",
+        }),
+      });
+    });
+
+    await page.locator("#check-health-button").click();
+    await expect(page.locator("#worker-offline-alert")).toBeVisible();
+    await expect(page.locator("#worker-offline-alert")).toContainText(
+      "Worker Not Detected",
+    );
+    await expect(page.locator("#job-worker-offline-note")).toBeVisible();
+    await expect(page.locator("#job-worker-offline-note")).toContainText(
+      "Worker is offline (not_detected)",
+    );
   });
 });
