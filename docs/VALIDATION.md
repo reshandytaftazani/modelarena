@@ -3699,3 +3699,38 @@ Owner-confirmed independent verdict: **D21-W ACCEPT**, commit `059f18d`; tags `w
   - Regression suites: `jobs.spec.ts` passed 10/10 (20.5s); `upload.spec.ts` passed 7/7 (13.4s).
   - Isolation: `%LOCALAPPDATA%\ModelArena` file count (14) and max LastWriteTime (2026-11-09T15:18:26.5495546+07:00) strictly identical before and after all test runs.
   - Cleanup: 0 listeners on ports 5173 and 8765; 0 leftover test/runner processes.
+
+## Day 24a Review Fix 1 (D24a-fix1) — 2026-11-09
+
+**Status: D24a-fix1 VERIFIED (Review Pending).**
+
+- **Defects Remediated:**
+  - **Defect (a) (Leaderboard fetch lifecycle on token change):** Changing `#token-input` during an in-flight leaderboard request previously caused effect cleanup (`isMounted = false`) while `leaderboardFetchedJobRef` retained the old key and blocked replacement fetches. Fixed in `App.tsx` by keying fetch tracking to `${expId}:${currentJobId}:${currentToken}` and tracking an incremental `leaderboardRequestIdRef`. When token changes, a replacement request is dispatched immediately, and delayed obsolete responses from earlier tokens are rejected because their request ID is superseded. Duplicate request prevention for identical credentials/job remains active. Regression test `(F1)` added to `comparison.spec.ts`.
+  - **Defect (b) (Baseline label on zero delta):** `formatLeaderboardDelta` previously labelled every candidate with `delta === 0` as `(baseline)`. Fixed in `App.tsx` so only candidates with `family === "dummy"` receive `(baseline)`. Non-dummy candidates with `baseline_delta === 0` display `"0.0000"`. Positive, negative, and null formatting are preserved. Regression test `(F2)` added to `comparison.spec.ts`.
+- **RED Proofs:**
+  - `(F2)` against original code: failed with `Expected: "0.0000"`, `Received: "0.0000 (baseline)"`.
+  - `(F1)` against original code: failed with `#leaderboard-loading` unexpectedly remaining visible for 10000ms because the replacement fetch was blocked.
+- **Verification Results:**
+  - Build: `npm --prefix apps/web run build` passed cleanly (3.38s).
+  - Regression tests: `(F1)` passed (987ms), `(F2)` passed (382ms).
+  - Mocked suite (`comparison.spec.ts` T3, T4, T5, T6, F1, F2): 6/6 passed.
+  - Real worker suite (`comparison.spec.ts` T1, T2): gated by host free RAM precondition guard ($\ge 6.5\text{ GiB}$).
+  - Manifest comparison: all 14 files in `%LOCALAPPDATA%\ModelArena` verified byte-for-byte identical via full SHA-256 before and after test execution.
+  - Port / Process Cleanup: 0 listeners on 5173, 8765; 0 dangling processes.
+
+## Day 24a Review Fix 2 (D24a-fix2) — 2026-11-09
+
+**Status: D24a-fix2 VERIFIED (Review Pending).**
+
+- **Defect Remediated:**
+  - **Whitespace Token-Normalization in Leaderboard Fetch Lifecycle:** When a user appended whitespace to `#token-input` (e.g. `"initial-token "` vs `"initial-token"`), the `useEffect` previously re-ran because its dependency array watched raw `token`. React ran cleanup (`isMounted = false`), but `fetchKey` used `token.trim()`, which had not changed. The duplicate key check blocked a replacement request while the in-flight response was dropped, leaving `#leaderboard-loading` permanently displayed. Fixed in `App.tsx` by aligning the effect dependency with `token.trim()`. Effective credentials remain unchanged during whitespace-only edits, allowing the pending request to continue to completion while preserving token-change replacement and obsolete-response rejection. Regression test `(F1-whitespace)` added to `comparison.spec.ts`.
+- **RED Proof:**
+  - `(F1-whitespace)` against pre-fix code: failed with `#leaderboard-loading` unexpectedly remaining visible for 10000ms after appending a trailing space to `#token-input`.
+- **Verification Results:**
+  - Build: `npm --prefix apps/web run build` passed cleanly (3.48s).
+  - Regression test: `(F1-whitespace)` passed (507ms).
+  - Full suite (`comparison.spec.ts`, 9/9 tests passed in 48.8s):
+    - Mocked tests (T3, T4, T5, T6, F1, F1-whitespace, F2): 7/7 passed.
+    - Real-worker tests (T1, T2): 2/2 passed with real worker and 100-row CV run (available RAM at hook: 7.46 GiB, satisfying $\ge 6.5\text{ GiB}$ precondition).
+  - Manifest comparison: all 14 files in `%LOCALAPPDATA%\ModelArena` verified byte-for-byte identical via full SHA-256 before and after test execution.
+  - Port / Process Cleanup: 0 listeners on 5173, 8765; 0 dangling processes.

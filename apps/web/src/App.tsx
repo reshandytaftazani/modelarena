@@ -21,6 +21,7 @@ import type {
   FeatureType,
   HealthResponse,
   JobResponse,
+  Leaderboard,
   TaskType,
 } from "./lib/types";
 import { Button } from "./components/ui/button";
@@ -108,6 +109,30 @@ export function getMetricDirection(
     return "maximize";
   }
   return metricName === "mae" || metricName === "rmse" ? "minimize" : "maximize";
+}
+
+export function formatLeaderboardMetric(val: number | null): string {
+  if (val === null || !Number.isFinite(val)) {
+    return "null";
+  }
+  return val.toFixed(4);
+}
+
+export function formatLeaderboardDelta(
+  delta: number | null,
+  family: string,
+): string {
+  if (delta === null || !Number.isFinite(delta)) {
+    return "null";
+  }
+  if (family === "dummy") {
+    return "0.0000 (baseline)";
+  }
+  if (delta === 0) {
+    return "0.0000";
+  }
+  const prefix = delta > 0 ? "+" : "";
+  return `${prefix}${delta.toFixed(4)}`;
 }
 
 export function App(): React.JSX.Element {
@@ -217,6 +242,14 @@ export function App(): React.JSX.Element {
   const retryInFlightRef = useRef<boolean>(false);
   const retryIdempotencyKeyRef = useRef<string | null>(null);
 
+  // D24a: Leaderboard State
+  const [leaderboard, setLeaderboard] = useState<Leaderboard | null>(null);
+  const [leaderboardLoading, setLeaderboardLoading] = useState<boolean>(false);
+  const [leaderboardError, setLeaderboardError] = useState<string | null>(null);
+  const [unrankedReasons, setUnrankedReasons] = useState<Record<string, string>>({});
+  const leaderboardFetchedJobRef = useRef<string | null>(null);
+  const leaderboardRequestIdRef = useRef<number>(0);
+
   // In-flight guard, experiment caching, and idempotency tracking (D23a-fix)
   const inFlightRef = useRef<boolean>(false);
   const experimentIdRef = useRef<{
@@ -258,7 +291,12 @@ export function App(): React.JSX.Element {
         .getJob(hash.jobId)
         .then((job) => {
           if (active) {
-            setEnqueuedExperiment({
+            setLeaderboard(null);
+      setLeaderboardError(null);
+      setUnrankedReasons({});
+      leaderboardFetchedJobRef.current = null;
+
+      setEnqueuedExperiment({
               experimentId: job.experiment_id,
               primaryMetric: null,
               modelSeed: null,
@@ -355,6 +393,135 @@ export function App(): React.JSX.Element {
     baseUrl,
   ]);
 
+  // D24a: Fetch Leaderboard when CV job reaches "completed"
+  useEffect(() => {
+    if (
+      !enqueuedExperiment ||
+      enqueuedExperiment.job.state !== "completed" ||
+      !token.trim() ||
+      !isValidLoopbackUrl(baseUrl)
+    ) {
+      return;
+    }
+
+    const currentJobId = enqueuedExperiment.job.job_id;
+    const urlHash = parseUrlHash();
+    // Prefer experimentId from URL hash if available (non-secret), otherwise fallback to state
+    const expId = urlHash.experimentId || enqueuedExperiment.experimentId;
+    if (!expId) return;
+
+    const currentToken = token.trim();
+    const fetchKey = `${expId}:${currentJobId}:${currentToken}`;
+    if (leaderboardFetchedJobRef.current === fetchKey) {
+      return;
+    }
+    leaderboardFetchedJobRef.current = fetchKey;
+
+    let isMounted = true;
+    const currentRequestId = ++leaderboardRequestIdRef.current;
+    setLeaderboardLoading(true);
+    setLeaderboardError(null);
+
+    const client = createApiClient({
+      baseUrl,
+      getToken: () => currentToken,
+    });
+
+    client
+      .getLeaderboard(expId)
+      .then(async (lb) => {
+        if (!isMounted || currentRequestId !== leaderboardRequestIdRef.current) {
+          return;
+        }
+
+        // Security / Isolation check (T6): if experiment_id in response does not match the URL/expected ID,
+        // do not display it and show an error.
+        const expectedExpId =
+          urlHash.experimentId || enqueuedExperiment.experimentId;
+        if (expectedExpId && lb.experiment_id !== expectedExpId) {
+          setLeaderboard(null);
+          setLeaderboardError(
+            `Experiment ID mismatch: URL contains "${expectedExpId}", but server returned "${lb.experiment_id}".`,
+          );
+          setLeaderboardLoading(false);
+          return;
+        }
+
+        // If job_id is null, it's an empty state (T5)
+        if (lb.job_id === null) {
+          setLeaderboard(lb);
+          setLeaderboardLoading(false);
+          return;
+        }
+
+        // If there are unranked candidates, fetch candidate details to retrieve backend reasons (T3)
+        const reasons: Record<string, string> = {};
+        if (lb.unranked && lb.unranked.length > 0) {
+          await Promise.all(
+            lb.unranked.map(async (entry) => {
+              if ((entry as any).reason) {
+                reasons[entry.candidate_id] = (entry as any).reason;
+                return;
+              }
+              try {
+                const cand = await client.getCandidate(entry.candidate_id);
+                const foldErr = cand.folds?.find((f) => f.error)?.error;
+                const summaryReason = cand.summary?.find(
+                  (s) => s.reason,
+                )?.reason;
+                const failedFold = cand.folds?.find(
+                  (f) => f.status !== "completed",
+                );
+                reasons[entry.candidate_id] =
+                  foldErr ||
+                  summaryReason ||
+                  (failedFold
+                    ? `fold_${failedFold.status}`
+                    : !cand.eligible
+                      ? "ineligible"
+                      : "unranked");
+              } catch {
+                reasons[entry.candidate_id] = "unranked";
+              }
+            }),
+          );
+        }
+
+        if (!isMounted || currentRequestId !== leaderboardRequestIdRef.current) {
+          return;
+        }
+        setUnrankedReasons(reasons);
+        setLeaderboard(lb);
+        setLeaderboardLoading(false);
+      })
+      .catch((err) => {
+        if (!isMounted || currentRequestId !== leaderboardRequestIdRef.current) {
+          return;
+        }
+        setLeaderboard(null);
+        if (err instanceof ApiError) {
+          setLeaderboardError(
+            `Error ${err.status} (${err.code}): ${err.message}`,
+          );
+        } else if (err instanceof Error) {
+          setLeaderboardError(err.message);
+        } else {
+          setLeaderboardError("Failed to fetch leaderboard.");
+        }
+        setLeaderboardLoading(false);
+      });
+
+    return () => {
+      isMounted = false;
+    };
+  }, [
+    enqueuedExperiment?.job.job_id,
+    enqueuedExperiment?.job.state,
+    enqueuedExperiment?.experimentId,
+    token.trim(),
+    baseUrl,
+  ]);
+
   const handleResumeMonitoring = async () => {
     const targetJobId = resumeJobId || parseUrlHash().jobId;
     if (!targetJobId) return;
@@ -388,6 +555,11 @@ export function App(): React.JSX.Element {
       if (healthRes) {
         setHealth(healthRes);
       }
+      setLeaderboard(null);
+      setLeaderboardError(null);
+      setUnrankedReasons({});
+      leaderboardFetchedJobRef.current = null;
+
       setEnqueuedExperiment({
         experimentId: job.experiment_id,
         primaryMetric: null,
@@ -498,6 +670,10 @@ export function App(): React.JSX.Element {
         idempotencyKey,
       );
       retryIdempotencyKeyRef.current = null;
+      setLeaderboard(null);
+      setLeaderboardError(null);
+      setUnrankedReasons({});
+      leaderboardFetchedJobRef.current = null;
       setEnqueuedExperiment((prev) => {
         if (!prev) return null;
         return {
@@ -843,6 +1019,11 @@ export function App(): React.JSX.Element {
         expRecord.experimentId,
         idempotencyKeyRef.current,
       );
+
+      setLeaderboard(null);
+      setLeaderboardError(null);
+      setUnrankedReasons({});
+      leaderboardFetchedJobRef.current = null;
 
       setEnqueuedExperiment({
         experimentId: expRecord.experimentId,
@@ -2096,6 +2277,314 @@ export function App(): React.JSX.Element {
                 </Button>
               )}
             </CardFooter>
+          </Card>
+        )}
+
+        {/* D24a: CV Leaderboard Card (Rendered when job is completed) */}
+        {enqueuedExperiment && enqueuedExperiment.job.state === "completed" && (
+          <Card id="cv-leaderboard-card" className="mt-6 border-slate-200">
+            <CardHeader>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <CardTitle className="text-lg">
+                  Cross-Validation Leaderboard
+                </CardTitle>
+                <div className="flex flex-wrap items-center gap-2">
+                  {leaderboard && (
+                    <>
+                      <Badge
+                        id="leaderboard-partition"
+                        variant="outline"
+                        className="font-mono text-xs"
+                      >
+                        {leaderboard.partition}
+                      </Badge>
+                      <Badge
+                        id="leaderboard-direction"
+                        variant="secondary"
+                        className="text-xs"
+                      >
+                        Direction: {leaderboard.direction} (
+                        {leaderboard.direction === "maximize"
+                          ? "higher is better"
+                          : "lower is better"}
+                        )
+                      </Badge>
+                    </>
+                  )}
+                </div>
+              </div>
+              <CardDescription className="text-xs text-slate-500">
+                Evaluation results across frozen cross-validation folds. Ranking
+                and metrics are derived strictly from validation folds.
+              </CardDescription>
+            </CardHeader>
+            <CardContent className="space-y-4">
+              {leaderboardLoading && (
+                <div
+                  id="leaderboard-loading"
+                  className="text-xs text-slate-500 italic"
+                >
+                  Loading cross-validation leaderboard...
+                </div>
+              )}
+
+              {leaderboardError && (
+                <Alert
+                  variant="destructive"
+                  id={
+                    leaderboardError.includes("mismatch")
+                      ? "leaderboard-experiment-mismatch-error"
+                      : "leaderboard-error"
+                  }
+                >
+                  <AlertCircle className="h-4 w-4" />
+                  <AlertTitle>Leaderboard Error</AlertTitle>
+                  <AlertDescription className="text-xs font-mono">
+                    {leaderboardError}
+                  </AlertDescription>
+                </Alert>
+              )}
+
+              {leaderboard &&
+                leaderboard.job_id === null &&
+                !leaderboardError && (
+                  <div
+                    id="leaderboard-empty-state"
+                    className="rounded-md border border-dashed border-slate-300 p-6 text-center text-xs text-slate-500"
+                  >
+                    No completed CV run available for this experiment.
+                  </div>
+                )}
+
+              {leaderboard &&
+                leaderboard.job_id !== null &&
+                !leaderboardError && (
+                  <>
+                    <div className="flex flex-wrap items-center gap-4 text-xs text-slate-600 bg-slate-50 p-2.5 rounded border">
+                      <div>
+                        Primary Metric:{" "}
+                        <span
+                          id="leaderboard-primary-metric"
+                          className="font-mono font-semibold text-slate-900"
+                        >
+                          {leaderboard.primary_metric}
+                        </span>
+                      </div>
+                      <div>
+                        Job:{" "}
+                        <span
+                          id="leaderboard-job-id"
+                          className="font-mono text-slate-700"
+                        >
+                          {leaderboard.job_id}
+                        </span>
+                      </div>
+                    </div>
+
+                    {/* Ranked Candidates Table */}
+                    <div className="overflow-x-auto rounded border bg-white">
+                      <table
+                        id="ranked-candidates-table"
+                        className="w-full text-left text-xs"
+                      >
+                        <thead className="border-b bg-slate-50 text-slate-600">
+                          <tr>
+                            <th className="py-2 px-3 font-semibold w-12">#</th>
+                            <th className="py-2 px-3 font-semibold">
+                              Candidate
+                            </th>
+                            <th className="py-2 px-3 font-semibold">
+                              {leaderboard.primary_metric} (Mean ± Std)
+                            </th>
+                            <th className="py-2 px-3 font-semibold">
+                              Improvement over Dummy Baseline
+                            </th>
+                            <th className="py-2 px-3 font-semibold">
+                              Mean Fit Time
+                            </th>
+                            <th className="py-2 px-3 font-semibold">Status</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y text-slate-700">
+                          {leaderboard.ranked.map((entry, idx) => (
+                            <tr
+                              key={entry.candidate_id}
+                              data-testid={`ranked-row-${entry.family}`}
+                              data-family={entry.family}
+                              data-raw-mean={
+                                entry.mean !== null ? String(entry.mean) : "null"
+                              }
+                              data-raw-std={
+                                entry.std !== null ? String(entry.std) : "null"
+                              }
+                              data-raw-delta={
+                                entry.baseline_delta !== null
+                                  ? String(entry.baseline_delta)
+                                  : "null"
+                              }
+                              data-raw-fit-time={
+                                entry.mean_fit_seconds !== null
+                                  ? String(entry.mean_fit_seconds)
+                                  : "null"
+                              }
+                              className="hover:bg-slate-50/80"
+                            >
+                              <td className="py-2.5 px-3 font-mono font-semibold text-slate-500">
+                                {idx + 1}
+                              </td>
+                              <td className="py-2.5 px-3">
+                                <div className="flex items-center gap-2">
+                                  <span className="font-semibold text-slate-900">
+                                    {entry.family}
+                                  </span>
+                                  {entry.tied && (
+                                    <Badge
+                                      id={`tied-badge-${entry.family}`}
+                                      variant="secondary"
+                                      className="bg-amber-100 text-amber-800 border-amber-300 text-[10px] py-0 px-1.5"
+                                    >
+                                      Tied
+                                    </Badge>
+                                  )}
+                                </div>
+                              </td>
+                              <td className="py-2.5 px-3 font-mono">
+                                <span id={`ranked-metric-${entry.family}`}>
+                                  {entry.mean !== null && entry.std !== null
+                                    ? `${formatLeaderboardMetric(entry.mean)} ± ${formatLeaderboardMetric(entry.std)}`
+                                    : "null"}
+                                </span>
+                              </td>
+                              <td className="py-2.5 px-3 font-mono">
+                                <span id={`ranked-delta-${entry.family}`}>
+                                  {formatLeaderboardDelta(
+                                    entry.baseline_delta,
+                                    entry.family,
+                                  )}
+                                </span>
+                              </td>
+                              <td className="py-2.5 px-3 font-mono text-slate-600">
+                                <span id={`ranked-fit-time-${entry.family}`}>
+                                  {entry.mean_fit_seconds !== null
+                                    ? `${entry.mean_fit_seconds.toFixed(2)}s`
+                                    : "null"}
+                                </span>
+                              </td>
+                              <td className="py-2.5 px-3">
+                                <Badge
+                                  variant="outline"
+                                  className="text-emerald-700 border-emerald-300 bg-emerald-50 text-[11px]"
+                                >
+                                  Completed
+                                </Badge>
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+
+                    {/* Unranked / Failed Candidates */}
+                    {leaderboard.unranked &&
+                      leaderboard.unranked.length > 0 && (
+                        <div
+                          id="unranked-candidates-section"
+                          className="mt-4 pt-3 border-t space-y-2"
+                        >
+                          <div className="text-xs font-semibold text-slate-700">
+                            Failed / Unranked Candidates (
+                            {leaderboard.unranked.length})
+                          </div>
+                          <div className="text-[11px] text-slate-500">
+                            Candidates that encountered errors or failed
+                            eligibility criteria are unranked and excluded from
+                            fold comparisons.
+                          </div>
+                          <div className="overflow-x-auto rounded border bg-white">
+                            <table
+                              id="unranked-candidates-table"
+                              className="w-full text-left text-xs"
+                            >
+                              <thead className="border-b bg-slate-50 text-slate-600">
+                                <tr>
+                                  <th className="py-2 px-3 font-semibold">
+                                    Candidate
+                                  </th>
+                                  <th className="py-2 px-3 font-semibold">
+                                    Candidate ID
+                                  </th>
+                                  <th className="py-2 px-3 font-semibold">
+                                    Status
+                                  </th>
+                                  <th className="py-2 px-3 font-semibold">
+                                    Reason
+                                  </th>
+                                  <th className="py-2 px-3 font-semibold">
+                                    {leaderboard.primary_metric} (Mean ± Std)
+                                  </th>
+                                  <th className="py-2 px-3 font-semibold">
+                                    Improvement over Dummy
+                                  </th>
+                                  <th className="py-2 px-3 font-semibold">
+                                    Mean Fit Time
+                                  </th>
+                                </tr>
+                              </thead>
+                              <tbody className="divide-y text-slate-700">
+                                {leaderboard.unranked.map((entry) => (
+                                  <tr
+                                    key={entry.candidate_id}
+                                    data-testid={`unranked-row-${entry.family}`}
+                                    data-family={entry.family}
+                                    data-raw-mean="null"
+                                    data-raw-std="null"
+                                    data-raw-delta="null"
+                                    data-raw-fit-time="null"
+                                    className="bg-rose-50/20"
+                                  >
+                                    <td className="py-2.5 px-3 font-semibold text-slate-800">
+                                      {entry.family}
+                                    </td>
+                                    <td className="py-2.5 px-3 font-mono text-[11px] text-slate-500">
+                                      {entry.candidate_id}
+                                    </td>
+                                    <td className="py-2.5 px-3">
+                                      <Badge
+                                        variant="destructive"
+                                        className="text-[11px]"
+                                      >
+                                        Failed / Ineligible
+                                      </Badge>
+                                    </td>
+                                    <td className="py-2.5 px-3">
+                                      <span
+                                        id={`unranked-reason-${entry.family}`}
+                                        className="font-mono text-xs text-rose-700 bg-rose-50 px-2 py-0.5 rounded border border-rose-200"
+                                      >
+                                        {unrankedReasons[entry.candidate_id] ||
+                                          (entry as any).reason ||
+                                          "failed"}
+                                      </span>
+                                    </td>
+                                    <td className="py-2.5 px-3 font-mono text-slate-400">
+                                      null
+                                    </td>
+                                    <td className="py-2.5 px-3 font-mono text-slate-400">
+                                      null
+                                    </td>
+                                    <td className="py-2.5 px-3 font-mono text-slate-400">
+                                      null
+                                    </td>
+                                  </tr>
+                                ))}
+                              </tbody>
+                            </table>
+                          </div>
+                        </div>
+                      )}
+                  </>
+                )}
+            </CardContent>
           </Card>
         )}
       </main>
