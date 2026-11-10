@@ -4,11 +4,7 @@ import {
   ShieldCheck,
   AlertCircle,
   RefreshCw,
-  CheckCircle2,
-  Clock,
   RotateCcw,
-  Layers,
-  ChevronDown,
   ChevronUp,
 } from "lucide-react";
 import {
@@ -35,7 +31,6 @@ import { ModelArenaClient, ApiError } from "../../lib/api";
 import type {
   CandidateResponse,
   FinalizationStatusResponse,
-  FinalResultPayload,
   JobResponse,
   Leaderboard,
 } from "../../lib/types";
@@ -407,14 +402,6 @@ export const FinalEvaluation: React.FC<FinalEvaluationProps> = ({
   const activeCandidate = activeCandidateId ? candidateCache[activeCandidateId] : null;
 
   // Determine state locks
-  const isPostStartLocked =
-    status !== null &&
-    (status.evaluation_started_at !== null ||
-      status.state === "evaluating" ||
-      status.state === "evaluated" ||
-      status.state === "locked_failed" ||
-      status.state === "consumed");
-
   const isRetryablePreEvaluation =
     status !== null &&
     status.state === "retryable_pre_evaluation" &&

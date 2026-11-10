@@ -3842,3 +3842,22 @@ Owner-confirmed independent verdict: **D21-W ACCEPT**, commit `059f18d`; tags `w
     - Diagnostics & Reporting: Persisted scalar metrics with null reasons; classification confusion matrix with actual rows (0, 1) and predicted columns (0, 1); regression residuals scatter chart with accessible table equivalent and bounded sample disclosure; legacy missing sample honest "not recorded" display; honest unavailable-result state without reevaluation.
     - Offline Report ZIP download: GET Blob as ZIP using session token; honest holdout-not-evaluated label for CV-only experiments; immediate URL revocation and no browser token storage; backend error envelope preserved.
 - **Verification convention:** Verification remains strictly OWNER-RUN. No build, pytest, or browser tests run by implementer.
+
+## D25a UI Build Fix (D25a-ui-fix1) — 2026-11-10
+
+- **Status: FIX PREPARED — VERIFICATION PENDING (OWNER-RUN).**
+- **Base:** Candidate `33d466e20ec612cdc242627614a2931d75f8aa8b` (tag `d25a-ui-pre-review`).
+- **Owner-run verification failure:** Production TypeScript build failed with TS6133 and TS6196 reporting six unused declarations in `apps/web/src/features/finalization/FinalEvaluation.tsx`:
+  - TS6133: `'CheckCircle2' is declared but its value is never read.`
+  - TS6133: `'Clock' is declared but its value is never read.`
+  - TS6133: `'Layers' is declared but its value is never read.`
+  - TS6133: `'ChevronDown' is declared but its value is never read.`
+  - TS6196: `'FinalResultPayload' is declared but never used.`
+  - TS6133: `'isPostStartLocked' is declared but its value is never read.`
+  - E2E test suite was not run due to build failure.
+- **Remediation Details:**
+  - Removed unused lucide icon imports (`CheckCircle2`, `Clock`, `Layers`, `ChevronDown`) from `FinalEvaluation.tsx`.
+  - Removed unused `FinalResultPayload` type import from `FinalEvaluation.tsx` (retaining type definition in `types.ts`).
+  - Removed unused pure `isPostStartLocked` declaration/expression from `FinalEvaluation.tsx` without modifying actual submission, retry, or rendering guards.
+  - No changes made to `tsconfig.json`, suppression comments, any casts, tests, backend, or dependencies.
+- **Verification convention:** Verification remains strictly OWNER-RUN. No build, pytest, or browser tests run by implementer.
