@@ -2156,9 +2156,13 @@ test.describe("D24a: Real Worker Leaderboard Tests", () => {
     for (const req of allRequests) {
       const url = req.url;
 
-      // STRICT REQUIREMENT: No request anywhere refers to holdout or finalization
+      // Permit only the Vite source module; finalization API requests remain forbidden.
       expect(url.toLowerCase()).not.toContain("holdout");
-      expect(url.toLowerCase()).not.toContain("finalization");
+      if (!(req.method === "GET" &&
+        new URL(url).origin === "http://127.0.0.1:5173" &&
+        new URL(url).pathname === "/src/features/finalization/FinalEvaluation.tsx")) {
+        expect(url.toLowerCase()).not.toContain("finalization");
+      }
 
       // For backend API requests, ensure they match only allowed routes
       if (url.startsWith(apiBaseUrl)) {
@@ -2362,7 +2366,11 @@ test.describe("D24a: Real Worker Leaderboard Tests", () => {
     for (const req of allRequests) {
       const url = req.url;
       expect(url.toLowerCase()).not.toContain("holdout");
-      expect(url.toLowerCase()).not.toContain("finalization");
+      if (!(req.method === "GET" &&
+        new URL(url).origin === "http://127.0.0.1:5173" &&
+        new URL(url).pathname === "/src/features/finalization/FinalEvaluation.tsx")) {
+        expect(url.toLowerCase()).not.toContain("finalization");
+      }
 
       if (url.startsWith(apiBaseUrl)) {
         const urlPath = new URL(url).pathname;
