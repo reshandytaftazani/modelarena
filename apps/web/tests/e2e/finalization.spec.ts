@@ -895,8 +895,10 @@ test.describe("D25a: Mocked Finalization & Report Tests", () => {
       });
     });
 
+    let statusFetched = false;
     await page.route(`**/api/v1/experiments/${testExpId}/finalization`, async (route) => {
       if (route.request().method() === "GET") {
+        statusFetched = true;
         await route.fulfill({
           status: 200,
           contentType: "application/json",
@@ -938,10 +940,29 @@ test.describe("D25a: Mocked Finalization & Report Tests", () => {
       `/?api=${encodeURIComponent(apiBaseUrl)}&token=${encodeURIComponent(sessionToken)}#jobId=${testJobId}&experimentId=${testExpId}`,
     );
 
-    // CV Leaderboard order remains untouched: Ridge (#1) then Dummy (#2)
+    // 1. Establish original CV order: candidate A/ridge before B/dummy and CV scores
     const rankedRows = page.locator("#ranked-candidates-table tbody tr");
     await expect(rankedRows.nth(0)).toContainText("ridge");
     await expect(rankedRows.nth(1)).toContainText("dummy");
+    await expect(page.locator("#ranked-metric-ridge")).toContainText("0.1000");
+    await expect(page.locator("#ranked-metric-dummy")).toContainText("0.3000");
+
+    // 2. Explicitly open Final Evaluation
+    await page.locator("#open-finalization-btn").click();
+
+    // 3. Verify the mocked evaluated status was fetched and the final-results card is displayed
+    await expect(page.locator("#final-results-card")).toBeVisible();
+    expect(statusFetched).toBe(true);
+
+    // 4. Assert the displayed final RMSE is 0.0500, proving the final result was actually rendered
+    await expect(page.locator("#final-metric-RMSE")).toHaveText("0.0500");
+
+    // 5. Verify the CV rows retain their original order and CV scores
+    await expect(rankedRows.nth(0)).toContainText("ridge");
+    await expect(rankedRows.nth(1)).toContainText("dummy");
+    await expect(page.locator("#ranked-metric-ridge")).toContainText("0.1000");
+    await expect(page.locator("#ranked-metric-dummy")).toContainText("0.3000");
+    await expect(page.locator("#ranked-metric-dummy")).not.toContainText("0.0500");
   });
 
   test("(F1) [MOCKED] whitespace-only token edit during pending status request does not strand panel or discard response", async ({
@@ -1420,11 +1441,26 @@ test.describe("D25a: Real Worker Finalization & Report Tests", () => {
       }
     }
 
+    // Require direct evaluated result to be regression with nonempty residuals
+    expect(directResult.task).toBe("regression");
+    expect(Array.isArray(directResult.regression_residuals)).toBe(true);
+    expect(directResult.regression_residuals.length).toBeGreaterThan(0);
+
     // Verify regression residuals displayed
-    if (directResult.regression_residuals && directResult.regression_residuals.length > 0) {
-      await expect(page.locator("#final-residuals-chart")).toBeVisible();
-      await expect(page.locator("#final-residuals-table")).toBeVisible();
-      await expect(page.locator("#final-residuals-disclosure")).toBeVisible();
+    await expect(page.locator("#final-residuals-chart")).toBeVisible();
+    await expect(page.locator("#final-residuals-table")).toBeVisible();
+    await expect(page.locator("#final-residuals-disclosure")).toBeVisible();
+
+    // Compare rendered table's prediction and residual cells with authoritative direct GET pairs
+    const expectedResiduals: [number, number][] = directResult.regression_residuals.slice(0, 100);
+    const residualRows = page.locator("#final-residuals-table tbody tr");
+    await expect(residualRows).toHaveCount(expectedResiduals.length);
+
+    for (let i = 0; i < expectedResiduals.length; i++) {
+      const row = residualRows.nth(i);
+      const cells = row.locator("td");
+      await expect(cells.nth(1)).toHaveText(expectedResiduals[i][0].toFixed(4));
+      await expect(cells.nth(2)).toHaveText(expectedResiduals[i][1].toFixed(4));
     }
 
     // Verify audit trail contains exactly one evaluation_started event

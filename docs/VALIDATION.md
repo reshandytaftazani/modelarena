@@ -1,5 +1,13 @@
 # Validation evidence
 
+## D25a UI fix6 — 2026-11-10
+
+Prepared test-coverage changes address the two findings from the completed independent review:
+- T1 (M6 does not load final result): Updated existing M6 in `apps/web/tests/e2e/finalization.spec.ts` to establish original CV order and scores (candidate A/ridge 0.1000 before B/dummy 0.3000), explicitly open Final Evaluation, verify the mocked evaluated status was fetched and `#final-results-card` is displayed, assert displayed final RMSE is 0.0500 proving rendering, and verify CV rows retain their original order and CV scores without being overwritten by the holdout metric.
+- T2 (R2 conditionally checks residual visibility only): Updated existing R2 in `apps/web/tests/e2e/finalization.spec.ts` to require direct evaluated result to be regression and have a nonempty `regression_residuals` array. Preserved chart, table, and disclosure visibility assertions; compared rendered table prediction and residual cells against authoritative direct GET pairs in exact order with 4-decimal formatting respecting the UI's 100-row cap (`slice(0, 100)`), asserting rendered row count and both values for every displayed pair while preserving scalar-metric comparisons and the single evaluation_started audit assertion.
+
+Build/tests not run in this session (verification remains strictly OWNER-RUN). G3 remains frozen/BLOCKED; production remains PRODUCTION_UNQUALIFIED.
+
 ## D25a UI fix5 — 2026-11-10
 
 Prepared changes address the three findings from the independent review:
