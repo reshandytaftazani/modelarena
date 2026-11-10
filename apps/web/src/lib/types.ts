@@ -252,6 +252,23 @@ export interface CandidateResponse {
   config_sha256?: string | null;
 }
 
+export interface FinalResultPayload {
+  finalization_id: string;
+  scope_id: string;
+  experiment_id: string;
+  candidate_id: string;
+  candidate_digest: string;
+  task: TaskType;
+  primary_metric: string;
+  primary_score: number;
+  evaluation_seconds: number;
+  evaluated_at: string;
+  metrics: MetricBundle;
+  epoch_budget?: number | null;
+  evidence_sha256?: string | null;
+  regression_residuals?: [number, number][] | null;
+}
+
 export interface FinalizationInput {
   candidate_id: string;
   expected_digest: string;
@@ -271,7 +288,7 @@ export interface FinalizationResponse {
   direction: string;
   created_at: string;
   job_id?: string | null;
-  result?: Record<string, unknown> | null;
+  result?: FinalResultPayload | null;
 }
 
 export interface FinalizationAuditEntry {
@@ -290,7 +307,7 @@ export interface FinalizationStatusResponse {
   job_id?: string | null;
   evaluation_started_at?: string | null;
   audit: FinalizationAuditEntry[];
-  result?: Record<string, unknown> | null;
+  result?: FinalResultPayload | null;
 }
 
 export interface FinalizationRetryInput {

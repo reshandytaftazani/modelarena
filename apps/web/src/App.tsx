@@ -14,6 +14,8 @@ import {
 } from "lucide-react";
 import { createApiClient, ApiError } from "./lib/api";
 import { CandidateInspection } from "./features/inspection/CandidateInspection";
+import { FinalEvaluation } from "./features/finalization/FinalEvaluation";
+import { ReportDownload } from "./features/reports/ReportDownload";
 import type {
   CandidateResponse,
   ConfigurationInput,
@@ -21,6 +23,7 @@ import type {
   DatasetResponse,
   ExperimentInput,
   FeatureType,
+  FinalizationStatusResponse,
   HealthResponse,
   JobResponse,
   Leaderboard,
@@ -267,6 +270,10 @@ export function App(): React.JSX.Element {
     setCandidateError(null);
   };
 
+  // D25a: Final Holdout Evaluation & Report State
+  const [isFinalEvaluationOpen, setIsFinalEvaluationOpen] = useState<boolean>(false);
+  const [finalizationStatus, setFinalizationStatus] = useState<FinalizationStatusResponse | null>(null);
+
   // D24b-fix: Invalidate pending candidate inspection requests and reset state on effective token change
   const effectiveToken = token.trim();
   const prevEffectiveTokenRef = useRef<string>(effectiveToken);
@@ -275,6 +282,8 @@ export function App(): React.JSX.Element {
     if (prevEffectiveTokenRef.current !== effectiveToken) {
       prevEffectiveTokenRef.current = effectiveToken;
       resetCandidateInspection();
+      setIsFinalEvaluationOpen(false);
+      setFinalizationStatus(null);
     }
   }, [effectiveToken]);
 
@@ -355,6 +364,8 @@ export function App(): React.JSX.Element {
             setLeaderboardError(null);
             setUnrankedReasons({});
             resetCandidateInspection();
+            setIsFinalEvaluationOpen(false);
+            setFinalizationStatus(null);
             leaderboardFetchedJobRef.current = null;
 
       setEnqueuedExperiment({
@@ -622,6 +633,8 @@ export function App(): React.JSX.Element {
       setLeaderboardError(null);
       setUnrankedReasons({});
       resetCandidateInspection();
+      setIsFinalEvaluationOpen(false);
+      setFinalizationStatus(null);
       leaderboardFetchedJobRef.current = null;
 
       setEnqueuedExperiment({
@@ -738,6 +751,8 @@ export function App(): React.JSX.Element {
       setLeaderboardError(null);
       setUnrankedReasons({});
       resetCandidateInspection();
+      setIsFinalEvaluationOpen(false);
+      setFinalizationStatus(null);
       leaderboardFetchedJobRef.current = null;
       setEnqueuedExperiment((prev) => {
         if (!prev) return null;
@@ -1089,6 +1104,8 @@ export function App(): React.JSX.Element {
       setLeaderboardError(null);
       setUnrankedReasons({});
       resetCandidateInspection();
+      setIsFinalEvaluationOpen(false);
+      setFinalizationStatus(null);
       leaderboardFetchedJobRef.current = null;
 
       setEnqueuedExperiment({
@@ -2714,6 +2731,44 @@ export function App(): React.JSX.Element {
                 setCandidateLoading(false);
                 setCandidateError(null);
               }}
+            />
+          )}
+
+        {/* D25a: Final Holdout Evaluation */}
+        {leaderboard &&
+          !leaderboardLoading &&
+          !leaderboardError &&
+          leaderboard.job_id !== null &&
+          (leaderboard.ranked.length > 0 ||
+            (leaderboard.unranked && leaderboard.unranked.length > 0)) && (
+            <FinalEvaluation
+              experimentId={leaderboard.experiment_id}
+              leaderboard={leaderboard}
+              apiClient={createApiClient({
+                baseUrl,
+                getToken: () => token.trim(),
+              })}
+              token={token}
+              isOpen={isFinalEvaluationOpen}
+              onToggleOpen={() => setIsFinalEvaluationOpen((prev) => !prev)}
+              onStatusChange={(st) => setFinalizationStatus(st)}
+            />
+          )}
+
+        {/* D25a: Experiment Report Download */}
+        {leaderboard &&
+          !leaderboardLoading &&
+          !leaderboardError &&
+          leaderboard.job_id !== null &&
+          (leaderboard.ranked.length > 0 ||
+            (leaderboard.unranked && leaderboard.unranked.length > 0)) && (
+            <ReportDownload
+              experimentId={leaderboard.experiment_id}
+              finalizationState={finalizationStatus?.state}
+              apiClient={createApiClient({
+                baseUrl,
+                getToken: () => token.trim(),
+              })}
             />
           )}
       </main>

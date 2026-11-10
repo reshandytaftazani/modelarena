@@ -317,11 +317,21 @@ export class ModelArenaClient {
       },
     );
     if (!response.ok) {
-      throw new ApiError(
-        response.status,
-        "download_failed",
-        `Report download failed with status ${response.status}`,
-      );
+      let code = "download_failed";
+      let message = `Report download failed with status ${response.status}`;
+      let details: ApiErrorDetail[] = [];
+      try {
+        const errorJson = (await response.json()) as ApiErrorEnvelope;
+        if (errorJson && errorJson.error) {
+          code = errorJson.error.code || code;
+          message = errorJson.error.message || message;
+          details = errorJson.error.details || [];
+        }
+      } catch {
+        // Non-JSON response body
+      }
+      const requestId = response.headers.get("X-Request-ID");
+      throw new ApiError(response.status, code, message, details, requestId);
     }
     return response.blob();
   }

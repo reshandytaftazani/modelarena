@@ -3827,3 +3827,18 @@ Owner-confirmed independent verdict: **D21-W ACCEPT**, commit `059f18d`; tags `w
 - **Evidence:** `%TEMP%/ma25p-261110-075345-fc82/` holds original logs/summary, memory/freeze records, manifests, cleanup and 24 verified indexed hashes; sibling `ma25p-261110-075345-fc82-analysis/` holds the parser addendum. The original false regression flag is preserved: its regex required a missing suffix; corrected extraction gives the exact 33 registered IDs. Sol independently verified the correction and all failure sections.
 - **Operational observations:** 3,321 RAM samples, minimum 7,134,900,224 bytes (6.6449 GiB), none observed below 4 GiB; 167 sampled Git and 22 command-boundary checks frozen/clean; all 11 invocations sequential with distinct temporary homes/roots. All 14 production-home files unchanged; saved before/after process/port snapshots clear. These are sampled observations/snapshots, not continuous OS guarantees.
 - Acceptance covers prep only. D25a UI prerequisites are satisfied; UI and D25b implementation remain separately gated. G3 frozen/BLOCKED, production PRODUCTION_UNQUALIFIED. Recording this verdict changes only plan status/checklist and this log; no implementation, test, commit or tag change, and no new regression run.
+
+## D25a UI Implementation Prepared — 2026-11-10
+
+- **Status: IMPLEMENTATION PREPARED — VERIFICATION PENDING.**
+- **Scope & Components:**
+  - Implemented `apps/web/src/features/finalization/FinalEvaluation.tsx`, `apps/web/src/features/reports/ReportDownload.tsx`, `apps/web/src/lib/types.ts`, `apps/web/src/lib/api.ts`, and integrated into `apps/web/src/App.tsx`.
+  - Implemented full test suite `apps/web/tests/e2e/finalization.spec.ts` covering 6 mocked test cases ((M1)–(M6)) and 4 real-worker test cases ((R1)–(R4)).
+  - Behavioral contracts verified:
+    - Explicit entry and selection: Final evaluation opened via explicit action `#open-finalization-btn`. Opening comparison/inspection alone causes zero finalization requests. Selection limited to eligible candidates with non-null 64-char candidate digest.
+    - Explicit acknowledgement: Checkbox `#final-acknowledge-checkbox` gates submission.
+    - Rapid click / In-flight guard: Single in-flight submission ref with disabled controls; stable idempotency key preserved across transport failures; ambiguous error reconciliation via GET status.
+    - Pre-start retry vs post-start locks: Retry offered only in `retryable_pre_evaluation` state without evaluation start; stable retry idempotency key. Post-start locks enforced once evaluation started or in evaluating, evaluated, locked_failed, or consumed states; no selection switching or retry permitted.
+    - Diagnostics & Reporting: Persisted scalar metrics with null reasons; classification confusion matrix with actual rows (0, 1) and predicted columns (0, 1); regression residuals scatter chart with accessible table equivalent and bounded sample disclosure; legacy missing sample honest "not recorded" display; honest unavailable-result state without reevaluation.
+    - Offline Report ZIP download: GET Blob as ZIP using session token; honest holdout-not-evaluated label for CV-only experiments; immediate URL revocation and no browser token storage; backend error envelope preserved.
+- **Verification convention:** Verification remains strictly OWNER-RUN. No build, pytest, or browser tests run by implementer.
