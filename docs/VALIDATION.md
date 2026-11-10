@@ -3817,5 +3817,13 @@ Owner-confirmed independent verdict: **D21-W ACCEPT**, commit `059f18d`; tags `w
 
 ## D25a-prep implementation — 2026-11-10
 
-- Implementation and owning tests prepared; **VERIFICATION PENDING**. The owner has not run the six owning suites, four isolated P2 invocations or Path 2 on a frozen candidate; review is also pending. Owner regression wall time is unmeasured.
+- Historical implementation handoff (superseded by acceptance below): implementation and owning tests prepared; **VERIFICATION PENDING** at that time. Owner regression and review had not run; wall time was unmeasured.
 - Regression sample: up to 2,000 `[prediction, truth - prediction]` pairs in prediction order, all pairs when at most 2,000, otherwise indices `i * (n - 1) // 1999` for `i=0..1999`. Existing final and staging `results.json` hold the sample; the report ZIP duplicates it in `metrics.json` and `report.html`. Legacy regression output is "not recorded". D25b must verify removal of these files and every controlled report copy after confirmed deletion; current cleanup remains pending.
+
+## D25a-prep Independent Acceptance — 2026-11-10
+
+- **Owner-reported Sol XHigh verdict: D25a-prep ACCEPT**, revision `d1936460235fca8b152265728e12a8df2697676b`; criteria 1–8 MET. No implementation defect identified in the closed scope. E1 closed using the owner-approved instrumented repeat; no evidence waiver. Sol reran no tests and edited no files.
+- **Owner-run logs:** six owning suites 9/15/33/31/13/13 passed (114 total); isolated P2 118/138/56/102 passed; Path 2 801 passed, 33 failed, 2 warnings, exit 1. All failure IDs/causes match the approved register; two direct causes remain inferred. Path 2 is not fully passing. Repeat wall time: 1,712.125 s.
+- **Evidence:** `%TEMP%/ma25p-261110-075345-fc82/` holds original logs/summary, memory/freeze records, manifests, cleanup and 24 verified indexed hashes; sibling `ma25p-261110-075345-fc82-analysis/` holds the parser addendum. The original false regression flag is preserved: its regex required a missing suffix; corrected extraction gives the exact 33 registered IDs. Sol independently verified the correction and all failure sections.
+- **Operational observations:** 3,321 RAM samples, minimum 7,134,900,224 bytes (6.6449 GiB), none observed below 4 GiB; 167 sampled Git and 22 command-boundary checks frozen/clean; all 11 invocations sequential with distinct temporary homes/roots. All 14 production-home files unchanged; saved before/after process/port snapshots clear. These are sampled observations/snapshots, not continuous OS guarantees.
+- Acceptance covers prep only. D25a UI prerequisites are satisfied; UI and D25b implementation remain separately gated. G3 frozen/BLOCKED, production PRODUCTION_UNQUALIFIED. Recording this verdict changes only plan status/checklist and this log; no implementation, test, commit or tag change, and no new regression run.
