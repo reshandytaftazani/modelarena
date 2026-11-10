@@ -302,6 +302,10 @@ test.describe("D25a: Mocked Finalization & Report Tests", () => {
     let reserveRequestCount = 0;
     let submittedPayload: Record<string, unknown> | null = null;
     let isReserved = false;
+    let releaseReservation!: () => void;
+    const reservationGate = new Promise<void>((resolve) => {
+      releaseReservation = resolve;
+    });
     await page.route(`**/api/v1/experiments/${testExpId}/finalization`, async (route) => {
       const method = route.request().method();
       if (method === "GET") {
@@ -346,8 +350,7 @@ test.describe("D25a: Mocked Finalization & Report Tests", () => {
         reserveRequestCount++;
         submittedPayload = JSON.parse(route.request().postData() || "{}");
         isReserved = true;
-        // delay slightly to simulate network latency
-        await new Promise((r) => setTimeout(r, 200));
+        await reservationGate;
         await route.fulfill({
           status: 202,
           contentType: "application/json",
@@ -399,12 +402,21 @@ test.describe("D25a: Mocked Finalization & Report Tests", () => {
     await page.locator('[data-testid="final-acknowledge-checkbox"]').check();
     await expect(submitBtn).toBeEnabled();
 
-    // Rapid double click to test in-flight ref protection
-    await Promise.all([
-      submitBtn.click(),
-      submitBtn.click().catch(() => {}),
-      submitBtn.click().catch(() => {}),
-    ]);
+    // Submit rapid native clicks while the reservation response is held.
+    try {
+      await submitBtn.evaluate((element) => {
+        if (!(element instanceof HTMLButtonElement) || element.disabled) {
+          throw new Error("Finalization button is not enabled");
+        }
+        element.click();
+        element.click();
+        element.click();
+      });
+      await expect.poll(() => reserveRequestCount).toBe(1);
+      await expect(submitBtn).toBeDisabled();
+    } finally {
+      releaseReservation();
+    }
 
     // Wait for submission to complete
     await expect(page.locator("#final-status-badge")).toHaveText("refitting");

@@ -1,5 +1,9 @@
 # Validation evidence
 
+## D25a UI fix3 — 2026-11-10
+
+M1 replaces concurrent locator clicks and the fixed response delay with a response gate and synchronous native clicks; it checks one POST and disabled submission while held, then refitting and the unchanged payload. The owner-run fix2 evidence (`ma25ui-261110-102632-5b53`) reported M1's 45-second timeout, M2–M6 passing, and the real-worker setup rejecting 6.29 GiB against 6.5 GiB; R2–R4 and remaining commands did not run. The timeout cause and delivery of every click to the in-flight ref guard are not proven. Fix3 build/tests are not run; verification is owner-run and acceptance pending. G3 remains frozen/BLOCKED; production remains PRODUCTION_UNQUALIFIED.
+
 ## Day 21 benchmark collector repair & evidence handling audit — 2026-11-01
 
 **Status: G3 REMAINS BLOCKED. Provisional settings retained ($T=4$, 4 GiB child RSS soft cap).**
