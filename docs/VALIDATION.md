@@ -1,5 +1,14 @@
 # Validation evidence
 
+## D25a UI fix5 — 2026-11-10
+
+Prepared changes address the three findings from the independent review:
+- F1 (Effective-token consistency): Aligned invalidation and status fetching dependencies in FinalEvaluation with effective trimmed token; the prepared `(F1)` regression tracks request entry and checks whitespace-only edits, request counts, and panel state, with release in finally.
+- F2 (Obsolete reconciliation responses): Prepared generation checks after the reconciliation GET and before publication. Prepared success/failure scenarios mount the real component with controlled API promises, keep it open across a token change, and await the rendered submission handler before checking stale publication and errors. The earlier closed-panel browser failure assertion could not establish stale-error suppression. These scenarios have not been run.
+- F3 (Actual offline report opening): R4 is prepared to extract report.html, open it in an offline browser context, and compare the selected candidate and labelled metric score within the final-results section against metrics.json. Context cleanup uses finally. This has not been run.
+
+Build/tests not run in this session (verification remains strictly OWNER-RUN). G3 remains frozen/BLOCKED; production remains PRODUCTION_UNQUALIFIED.
+
 ## D25a UI fix4 — 2026-11-10
 
 Owner-run fix3 evidence (`ma25ui-261110-150357-1919`): build passed; finalization passed 10/10 in each of three runs; comparison 14 passed, 2 failed after T2 and R1 rejected the Vite FinalEvaluation source URL; jobs and upload did not run. Collector reports operational evidence valid; this is not acceptance. Fix4 permits only that frontend origin, exact module pathname and GET in the two audits, retaining the backend allowlist. Fix4 build/tests not run; verification is owner-run and pending. G3 remains frozen/BLOCKED; production remains PRODUCTION_UNQUALIFIED.

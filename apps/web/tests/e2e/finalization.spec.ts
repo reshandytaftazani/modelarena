@@ -4,7 +4,7 @@ import * as fs from "fs";
 import * as path from "path";
 import * as os from "os";
 import * as net from "net";
-import { fileURLToPath } from "url";
+import { fileURLToPath, pathToFileURL } from "url";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -943,6 +943,188 @@ test.describe("D25a: Mocked Finalization & Report Tests", () => {
     await expect(rankedRows.nth(0)).toContainText("ridge");
     await expect(rankedRows.nth(1)).toContainText("dummy");
   });
+
+  test("(F1) [MOCKED] whitespace-only token edit during pending status request does not strand panel or discard response", async ({
+    page,
+  }) => {
+    await setupMockCvContext(page);
+
+    let releaseStatus!: () => void;
+    const statusGate = new Promise<void>((resolve) => {
+      releaseStatus = resolve;
+    });
+
+    let statusRequestStarted!: () => void;
+    const statusStartedGate = new Promise<void>((resolve) => {
+      statusRequestStarted = resolve;
+    });
+
+    let getRequestCount = 0;
+    await page.route(`**/api/v1/experiments/${testExpId}/finalization`, async (route) => {
+      if (route.request().method() === "GET") {
+        getRequestCount++;
+        statusRequestStarted();
+        await statusGate;
+        await route.fulfill({
+          status: 200,
+          contentType: "application/json",
+          json: {
+            scope_id: "scope-1",
+            state: "unselected",
+            finalization_id: null,
+            experiment_id: testExpId,
+            candidate_id: null,
+            candidate_digest: null,
+            job_id: null,
+            evaluation_started_at: null,
+            audit: [],
+            result: null,
+          },
+        });
+      } else {
+        await route.continue();
+      }
+    });
+
+    await page.goto(
+      `/?api=${encodeURIComponent(apiBaseUrl)}&token=${encodeURIComponent(sessionToken)}#jobId=${testJobId}&experimentId=${testExpId}`,
+    );
+
+    await expect(page.locator("#cv-leaderboard-card")).toBeVisible();
+
+    // Explicitly open Final Evaluation
+    await page.locator("#open-finalization-btn").click();
+    await expect(page.locator("#final-evaluation-card")).toBeVisible();
+    await expect(page.locator("#finalization-loading")).toBeVisible();
+
+    // Establish that the original GET has started before editing whitespace
+    await statusStartedGate;
+    expect(getRequestCount).toBe(1);
+
+    try {
+      // Whitespace-only edit during pending status request
+      await page.locator("#token-input").fill(`${sessionToken} `);
+
+      // Verify whitespace edits do not cause replacement GETs
+      expect(getRequestCount).toBe(1);
+    } finally {
+      // Release the gate reliably in finally
+      releaseStatus();
+    }
+
+    // Verify valid response is processed and panel renders selection section rather than being stranded
+    await expect(page.locator("#final-selection-section")).toBeVisible();
+    await expect(page.locator("#final-candidate-select")).toBeVisible();
+    await expect(page.locator("#finalization-loading")).not.toBeVisible();
+    await expect(page.locator("#finalization-error")).not.toBeVisible();
+
+    // Further whitespace-only edits while panel is open do not cause replacement GETs or clear state
+    await page.locator("#token-input").fill(`  ${sessionToken}  `);
+    expect(getRequestCount).toBe(1);
+    await expect(page.locator("#final-selection-section")).toBeVisible();
+    await expect(page.locator("#final-candidate-select")).toBeVisible();
+  });
+
+  for (const outcome of ["success", "failure"] as const) {
+    test(`(F2-${outcome}) [MOCKED] obsolete reconciliation cannot publish`, async ({ page }) => {
+      await page.goto("/");
+      await page.evaluate(async ({ experimentId, candidate, leaderboard }) => {
+        // Use the same Vite-resolved React modules as the real component.
+        const main = await (await fetch("/src/main.tsx")).text();
+        const reactUrl = main.match(/from ["']([^"']*\/react\.js[^"']*)["']/)?.[1];
+        const domUrl = main.match(/from ["']([^"']*\/react-dom_client\.js[^"']*)["']/)?.[1];
+        if (!reactUrl || !domUrl) throw new Error("Vite React module imports not found");
+        const React = (await import(/* @vite-ignore */ reactUrl)).default;
+        const { createRoot } = (await import(/* @vite-ignore */ domUrl)).default;
+        const componentUrl = "/src/features/finalization/FinalEvaluation.tsx";
+        const { FinalEvaluation } = await import(/* @vite-ignore */ componentUrl);
+        const { act } = React;
+        (window as any).IS_REACT_ACT_ENVIRONMENT = true;
+
+        const unselected = {
+          scope_id: "scope-1", state: "unselected", finalization_id: null,
+          experiment_id: experimentId, candidate_id: null, candidate_digest: null,
+          job_id: null, evaluation_started_at: null, audit: [], result: null,
+        };
+        let release!: (value: unknown) => void;
+        let reject!: (error: Error) => void;
+        const reconciliation = new Promise((resolve, rejectPromise) => {
+          release = resolve;
+          reject = rejectPromise;
+        });
+        let started!: () => void;
+        const reconciliationStarted = new Promise<void>((resolve) => { started = resolve; });
+        let gets = 0;
+        const published: string[] = [];
+        const apiClient = {
+          getCandidate: async () => candidate,
+          reserveFinalization: async () => { throw new Error("reservation failed"); },
+          getFinalizationStatus: () => {
+            gets++;
+            if (gets === 2) {
+              started();
+              return reconciliation;
+            }
+            return Promise.resolve(unselected);
+          },
+        };
+        const container = document.createElement("div");
+        document.body.replaceChildren(container);
+        const root = createRoot(container);
+        const render = (token: string) => root.render(React.createElement(FinalEvaluation, {
+          experimentId, leaderboard, apiClient, token, isOpen: true,
+          onToggleOpen: () => {}, onStatusChange: (status: any) => published.push(status.state),
+        }));
+        await act(async () => { render("old-token"); });
+        (window as any).finalizationScenario = {
+          act, root, render, reconciliationStarted, release, reject, published,
+          stale: { ...unselected, state: "refitting", candidate_id: candidate.candidate_id },
+        };
+      }, {
+        experimentId: testExpId,
+        candidate: mockCandidateA,
+        leaderboard: { ranked: [{ candidate_id: candidateIdA, family: "ridge" }] },
+      });
+
+      await expect(page.locator("#final-selection-section")).toBeVisible();
+      await page.locator('[data-testid="final-acknowledge-checkbox"]').check();
+      await expect(page.locator("#submit-finalization-btn")).toBeEnabled();
+      await page.evaluate(async () => {
+        const scenario = (window as any).finalizationScenario;
+        const button = document.querySelector("#submit-finalization-btn") as HTMLButtonElement;
+        // React's event dispatcher discards the handler's returned promise. Capture the
+        // actual rendered handler so the test can await its entire async continuation.
+        const propsKey = Object.keys(button).find((key) => key.startsWith("__reactProps$"));
+        if (!propsKey) throw new Error("React button props not found");
+        scenario.act(() => { scenario.submission = (button as any)[propsKey].onClick(); });
+        await scenario.reconciliationStarted;
+        await scenario.act(async () => { scenario.render("new-token"); });
+      });
+      await expect(page.locator("#final-selection-section")).toBeVisible();
+      await page.evaluate(async (result) => {
+        const scenario = (window as any).finalizationScenario;
+        const before = scenario.published.slice();
+        await scenario.act(async () => {
+          if (result === "success") scenario.release(scenario.stale);
+          else scenario.reject(new Error("reconciliation failed"));
+          await scenario.submission;
+        });
+        (window as any).publicationBeforeRelease = before;
+      }, outcome);
+
+      expect(await page.evaluate(() => ({
+        before: (window as any).publicationBeforeRelease,
+        after: (window as any).finalizationScenario.published,
+      }))).toEqual({ before: ["unselected", "unselected"], after: ["unselected", "unselected"] });
+      await expect(page.locator("#final-selection-section")).toBeVisible();
+      await expect(page.locator("#finalization-error")).not.toBeVisible();
+      await page.evaluate(async () => {
+        const scenario = (window as any).finalizationScenario;
+        await scenario.act(async () => { scenario.root.unmount(); });
+      });
+    });
+  }
+
 });
 
 // ==============================================================================
@@ -1289,6 +1471,7 @@ test.describe("D25a: Real Worker Finalization & Report Tests", () => {
 
   test("(R4) REAL: download actual final ZIP, inspect members and verify report.html works offline", async ({
     page,
+    browser,
   }) => {
     test.setTimeout(60000);
 
@@ -1319,7 +1502,7 @@ test.describe("D25a: Real Worker Finalization & Report Tests", () => {
     expect(fs.existsSync(finalReportPath)).toBe(true);
     expect(fs.statSync(finalReportPath).size).toBeGreaterThan(0);
 
-    // Inspect ZIP members using Python's built-in zipfile
+    // Inspect ZIP members using Python's built-in zipfile and extract report.html into temporary fixture home
     const inspectScript = `
 import zipfile, sys, json
 z = zipfile.ZipFile(sys.argv[1])
@@ -1337,9 +1520,20 @@ assert "fonts.googleapis.com" not in html, "google fonts detected in report.html
 metrics = json.loads(z.read("metrics.json").decode("utf-8"))
 assert "final_evaluation" in metrics, "final_evaluation missing in metrics.json"
 assert metrics["final_evaluation"] is not None, "final_evaluation is None in metrics.json"
+
+final_eval = metrics["final_evaluation"]
+cid = final_eval["candidate_id"]
+m_list = final_eval["result"]["metrics"]["metrics"]
+valid_m = next(m for m in m_list if m.get("value") is not None)
+m_name = valid_m["name"]
+m_val_formatted = f"{valid_m['value']:.4f}"
+
+z.extract("report.html", sys.argv[2])
+print(f"AUTHORITATIVE_DATA:{json.dumps({'candidate_id': cid, 'metric_name': m_name, 'metric_value': m_val_formatted})}")
 print("ZIP_INSPECTION_PASSED")
 `;
 
+    const extractedHtmlPath = path.join(realWorkerHome, "report.html");
     const repoRoot = path.resolve(__dirname, "../../../../");
     const output = execFileSync(
       "uv",
@@ -1351,10 +1545,53 @@ print("ZIP_INSPECTION_PASSED")
         "-c",
         inspectScript,
         finalReportPath,
+        realWorkerHome,
       ],
       { cwd: repoRoot, encoding: "utf-8" },
     );
 
     expect(output).toContain("ZIP_INSPECTION_PASSED");
+    expect(fs.existsSync(extractedHtmlPath)).toBe(true);
+
+    const match = output.match(/AUTHORITATIVE_DATA:(.+)/);
+    expect(match).not.toBeNull();
+    const authoritative = JSON.parse(match![1]);
+
+    // Open actual extracted report.html in an offline browser context without networking
+    const offlineContext = await browser.newContext({ offline: true });
+    try {
+      const offlinePage = await offlineContext.newPage();
+      await offlinePage.goto(pathToFileURL(extractedHtmlPath).href);
+
+      // Verify meaningful report content renders offline, including persisted final-evaluation content
+      await expect(
+        offlinePage.locator("h2", { hasText: "Final Holdout Evaluation Results" }),
+      ).toBeVisible();
+      await expect(
+        offlinePage.locator("text=One-Time Locked Holdout Access"),
+      ).toBeVisible();
+      await expect(
+        offlinePage.locator("text=Holdout Metric Summary"),
+      ).toBeVisible();
+      await expect(
+        offlinePage.locator("text=Cross-Validation Leaderboard"),
+      ).toBeVisible();
+
+      const finalResults = offlinePage.locator("div.card").filter({
+        has: offlinePage.getByRole("heading", { name: "Final Holdout Evaluation Results", exact: true }),
+      });
+      const selectedCandidate = finalResults.locator("div.stat-box").filter({
+        has: offlinePage.getByText("Selected Candidate", { exact: true }),
+      });
+      await expect(selectedCandidate.locator("div.stat-value code")).toHaveText(authoritative.candidate_id);
+
+      const metricTable = finalResults.locator("h3", { hasText: "Holdout Metric Summary" }).locator("+ table");
+      const metricRow = metricTable.locator("tbody tr").filter({
+        has: offlinePage.getByText(authoritative.metric_name, { exact: true }),
+      });
+      await expect(metricRow.locator("td.num")).toHaveText(authoritative.metric_value);
+    } finally {
+      await offlineContext.close();
+    }
   });
 });

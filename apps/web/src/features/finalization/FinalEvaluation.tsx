@@ -83,8 +83,9 @@ export const FinalEvaluation: React.FC<FinalEvaluationProps> = ({
   const generationRef = useRef<number>(0);
 
   const acknowledgeId = useId();
+  const effectiveToken = token.trim();
 
-  // Reset or initialize generation on experiment / token change
+  // Reset or initialize generation on experiment / effective token change
   useEffect(() => {
     generationRef.current++;
     setStatus(null);
@@ -95,11 +96,11 @@ export const FinalEvaluation: React.FC<FinalEvaluationProps> = ({
     retryKeyRef.current = null;
     setIsDisconnected(false);
     setStatusError(null);
-  }, [experimentId, token]);
+  }, [experimentId, effectiveToken]);
 
   // Fetch status whenever explicitly opened or reconnecting
   const fetchStatus = async () => {
-    if (!isOpen || !experimentId || !token.trim()) return;
+    if (!isOpen || !experimentId || !effectiveToken) return;
     const currentGen = generationRef.current;
     setStatusLoading(true);
     setStatusError(null);
@@ -150,7 +151,7 @@ export const FinalEvaluation: React.FC<FinalEvaluationProps> = ({
     if (isOpen) {
       fetchStatus();
     }
-  }, [isOpen, experimentId]);
+  }, [isOpen, experimentId, effectiveToken]);
 
   // Load candidate details for ranked candidates to evaluate eligibility and digest
   useEffect(() => {
@@ -311,6 +312,7 @@ export const FinalEvaluation: React.FC<FinalEvaluationProps> = ({
       // Reconcile ambiguous failures via GET status before showing error
       try {
         const reconciled = await apiClient.getFinalizationStatus(experimentId);
+        if (generationRef.current !== currentGen) return;
         if (reconciled && reconciled.state !== "unselected") {
           setStatus(reconciled);
           onStatusChange?.(reconciled);
@@ -319,6 +321,8 @@ export const FinalEvaluation: React.FC<FinalEvaluationProps> = ({
       } catch {
         // Reconcile failed, keep error
       }
+
+      if (generationRef.current !== currentGen) return;
 
       if (err instanceof ApiError) {
         setStatusError(`Finalization reservation failed (${err.code}): ${err.message}`);
