@@ -1,5 +1,5 @@
 import { test, expect } from "@playwright/test";
-import { spawn, ChildProcess, execSync } from "child_process";
+import { spawn, ChildProcess, execSync, execFileSync } from "child_process";
 import * as fs from "fs";
 import * as path from "path";
 import * as os from "os";
@@ -193,17 +193,43 @@ test.describe("D25a: Mocked Finalization & Report Tests", () => {
     eligible: true,
   };
 
-  test("(M1) [MOCKED] acknowledgement gating, rapid-click request count, and frozen submission payload", async ({
-    page,
-  }) => {
+  async function setupMockCvContext(
+    page: any,
+    options: {
+      jobId?: string;
+      expId?: string;
+      primaryMetric?: string;
+      direction?: "minimize" | "maximize";
+      ranked?: Array<{
+        candidate_id: string;
+        family: string;
+        mean: number;
+        std: number;
+        mean_fit_seconds: number;
+        baseline_delta: number;
+        tied: boolean;
+      }>;
+      candidates?: Array<{ candidate_id: string; [key: string]: any }>;
+    } = {},
+  ) {
+    const jobId = options.jobId || testJobId;
+    const expId = options.expId || testExpId;
+    const primaryMetric = options.primaryMetric || "RMSE";
+    const direction = options.direction || "minimize";
+    const ranked = options.ranked || [
+      { candidate_id: candidateIdA, family: "ridge", mean: 0.1234, std: 0.01, mean_fit_seconds: 1.5, baseline_delta: -0.4444, tied: false },
+      { candidate_id: candidateIdB, family: "dummy", mean: 0.5678, std: 0.02, mean_fit_seconds: 0.5, baseline_delta: 0.0, tied: false },
+    ];
+    const candidates = options.candidates || [mockCandidateA, mockCandidateB];
+
     // CV Job completed
-    await page.route(`**/api/v1/jobs/${testJobId}`, async (route) => {
+    await page.route(`**/api/v1/jobs/${jobId}`, async (route: any) => {
       await route.fulfill({
         status: 200,
         contentType: "application/json",
         json: {
-          job_id: testJobId,
-          experiment_id: testExpId,
+          job_id: jobId,
+          experiment_id: expId,
           kind: "cv",
           state: "completed",
           cancel_requested: false,
@@ -218,19 +244,16 @@ test.describe("D25a: Mocked Finalization & Report Tests", () => {
     });
 
     // Leaderboard
-    await page.route(`**/api/v1/experiments/${testExpId}/leaderboard`, async (route) => {
+    await page.route(`**/api/v1/experiments/${expId}/leaderboard`, async (route: any) => {
       await route.fulfill({
         status: 200,
         contentType: "application/json",
         json: {
-          experiment_id: testExpId,
-          job_id: testJobId,
-          primary_metric: "RMSE",
-          direction: "minimize",
-          ranked: [
-            { candidate_id: candidateIdA, family: "ridge", mean: 0.1234, std: 0.01, mean_fit_seconds: 1.5, baseline_delta: -0.4444, tied: false },
-            { candidate_id: candidateIdB, family: "dummy", mean: 0.5678, std: 0.02, mean_fit_seconds: 0.5, baseline_delta: 0.0, tied: false },
-          ],
+          experiment_id: expId,
+          job_id: jobId,
+          primary_metric: primaryMetric,
+          direction: direction,
+          ranked,
           unranked: [],
           partition: "out_of_fold_training",
         },
@@ -238,44 +261,91 @@ test.describe("D25a: Mocked Finalization & Report Tests", () => {
     });
 
     // Candidates
-    await page.route(`**/api/v1/candidates/${candidateIdA}`, async (route) => {
-      await route.fulfill({ status: 200, contentType: "application/json", json: mockCandidateA });
-    });
-    await page.route(`**/api/v1/candidates/${candidateIdB}`, async (route) => {
-      await route.fulfill({ status: 200, contentType: "application/json", json: mockCandidateB });
-    });
-
-    // Status: unselected
-    await page.route(`**/api/v1/experiments/${testExpId}/finalization`, async (route) => {
-      if (route.request().method() === "GET") {
+    for (const cand of candidates) {
+      await page.route(`**/api/v1/candidates/${cand.candidate_id}`, async (route: any) => {
         await route.fulfill({
           status: 200,
           contentType: "application/json",
-          json: {
-            scope_id: "scope-1",
-            state: "unselected",
-            finalization_id: null,
-            experiment_id: testExpId,
-            candidate_id: null,
-            candidate_digest: null,
-            job_id: null,
-            evaluation_started_at: null,
-            audit: [],
-            result: null,
-          },
+          json: cand,
         });
-      } else {
-        await route.continue();
-      }
+      });
+    }
+  }
+
+  test("(M1) [MOCKED] acknowledgement gating, rapid-click request count, and frozen submission payload", async ({
+    page,
+  }) => {
+    await setupMockCvContext(page);
+
+    // Final job route for reserved status
+    await page.route(`**/api/v1/jobs/fin-job-1`, async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        json: {
+          job_id: "fin-job-1",
+          experiment_id: testExpId,
+          kind: "finalization",
+          state: "queued",
+          cancel_requested: false,
+          stage: "reserving",
+          created_at: new Date().toISOString(),
+          updated_at: new Date().toISOString(),
+          heartbeat_at: null,
+          safe_error: null,
+          progress: null,
+        },
+      });
     });
 
-    // Finalization reservation tracking
+    // Finalization reservation tracking (unified GET and POST)
     let reserveRequestCount = 0;
     let submittedPayload: Record<string, unknown> | null = null;
+    let isReserved = false;
     await page.route(`**/api/v1/experiments/${testExpId}/finalization`, async (route) => {
-      if (route.request().method() === "POST") {
+      const method = route.request().method();
+      if (method === "GET") {
+        if (!isReserved) {
+          await route.fulfill({
+            status: 200,
+            contentType: "application/json",
+            json: {
+              scope_id: "scope-1",
+              state: "unselected",
+              finalization_id: null,
+              experiment_id: testExpId,
+              candidate_id: null,
+              candidate_digest: null,
+              job_id: null,
+              evaluation_started_at: null,
+              audit: [],
+              result: null,
+            },
+          });
+        } else {
+          await route.fulfill({
+            status: 200,
+            contentType: "application/json",
+            json: {
+              scope_id: "scope-1",
+              state: "refitting",
+              finalization_id: "fin-1",
+              experiment_id: testExpId,
+              candidate_id: candidateIdA,
+              candidate_digest: validDigestA,
+              job_id: "fin-job-1",
+              evaluation_started_at: null,
+              audit: [
+                { occurred_at: new Date().toISOString(), actor: "user", event: "reservation_created" },
+              ],
+              result: null,
+            },
+          });
+        }
+      } else if (method === "POST") {
         reserveRequestCount++;
         submittedPayload = JSON.parse(route.request().postData() || "{}");
+        isReserved = true;
         // delay slightly to simulate network latency
         await new Promise((r) => setTimeout(r, 200));
         await route.fulfill({
@@ -287,7 +357,7 @@ test.describe("D25a: Mocked Finalization & Report Tests", () => {
             experiment_id: testExpId,
             candidate_id: candidateIdA,
             candidate_digest: validDigestA,
-            state: "reserved",
+            state: "refitting",
             primary_metric: "RMSE",
             primary_score: 0.1234,
             direction: "minimize",
@@ -296,6 +366,8 @@ test.describe("D25a: Mocked Finalization & Report Tests", () => {
             result: null,
           },
         });
+      } else {
+        await route.continue();
       }
     });
 
@@ -335,7 +407,7 @@ test.describe("D25a: Mocked Finalization & Report Tests", () => {
     ]);
 
     // Wait for submission to complete
-    await expect(page.locator("#final-status-badge")).toHaveText("reserved");
+    await expect(page.locator("#final-status-badge")).toHaveText("refitting");
 
     // Exactly ONE request made
     expect(reserveRequestCount).toBe(1);
@@ -351,28 +423,97 @@ test.describe("D25a: Mocked Finalization & Report Tests", () => {
   test("(M2) [MOCKED] pre-start retry with stable key after forced failure", async ({
     page,
   }) => {
-    // Status returns retryable_pre_evaluation with NO evaluation_started_at
+    await setupMockCvContext(page);
+
+    // Final jobs for failed and retry
+    await page.route(`**/api/v1/jobs/fin-job-failed`, async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        json: {
+          job_id: "fin-job-failed",
+          experiment_id: testExpId,
+          kind: "finalization",
+          state: "failed",
+          cancel_requested: false,
+          stage: "refitting",
+          created_at: new Date().toISOString(),
+          updated_at: new Date().toISOString(),
+          heartbeat_at: null,
+          safe_error: "Transient worker spawn failure",
+          progress: null,
+        },
+      });
+    });
+
+    await page.route(`**/api/v1/jobs/fin-job-retry-2`, async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        json: {
+          job_id: "fin-job-retry-2",
+          experiment_id: testExpId,
+          kind: "finalization",
+          state: "queued",
+          cancel_requested: false,
+          stage: "refitting",
+          created_at: new Date().toISOString(),
+          updated_at: new Date().toISOString(),
+          heartbeat_at: null,
+          safe_error: null,
+          progress: null,
+        },
+      });
+    });
+
+    let isRetried = false;
+    // Status returns retryable_pre_evaluation initially and after failed retry; refitting after successful retry
     await page.route(`**/api/v1/experiments/${testExpId}/finalization`, async (route) => {
       if (route.request().method() === "GET") {
-        await route.fulfill({
-          status: 200,
-          contentType: "application/json",
-          json: {
-            scope_id: "scope-1",
-            state: "retryable_pre_evaluation",
-            finalization_id: "fin-1",
-            experiment_id: testExpId,
-            candidate_id: candidateIdA,
-            candidate_digest: validDigestA,
-            job_id: "fin-job-failed",
-            evaluation_started_at: null,
-            audit: [
-              { occurred_at: "2026-11-10T10:00:00Z", actor: "user", event: "reservation_created" },
-              { occurred_at: "2026-11-10T10:01:00Z", actor: "supervisor", event: "refit_failed_pre_evaluation" },
-            ],
-            result: null,
-          },
-        });
+        if (!isRetried) {
+          await route.fulfill({
+            status: 200,
+            contentType: "application/json",
+            json: {
+              scope_id: "scope-1",
+              state: "retryable_pre_evaluation",
+              finalization_id: "fin-1",
+              experiment_id: testExpId,
+              candidate_id: candidateIdA,
+              candidate_digest: validDigestA,
+              job_id: "fin-job-failed",
+              evaluation_started_at: null,
+              audit: [
+                { occurred_at: "2026-11-10T10:00:00Z", actor: "user", event: "reservation_created" },
+                { occurred_at: "2026-11-10T10:01:00Z", actor: "supervisor", event: "refit_failed_pre_evaluation" },
+              ],
+              result: null,
+            },
+          });
+        } else {
+          await route.fulfill({
+            status: 200,
+            contentType: "application/json",
+            json: {
+              scope_id: "scope-1",
+              state: "refitting",
+              finalization_id: "fin-1",
+              experiment_id: testExpId,
+              candidate_id: candidateIdA,
+              candidate_digest: validDigestA,
+              job_id: "fin-job-retry-2",
+              evaluation_started_at: null,
+              audit: [
+                { occurred_at: "2026-11-10T10:00:00Z", actor: "user", event: "reservation_created" },
+                { occurred_at: "2026-11-10T10:01:00Z", actor: "supervisor", event: "refit_failed_pre_evaluation" },
+                { occurred_at: new Date().toISOString(), actor: "service", event: "finalization_retried" },
+              ],
+              result: null,
+            },
+          });
+        }
+      } else {
+        await route.continue();
       }
     });
 
@@ -400,6 +541,7 @@ test.describe("D25a: Mocked Finalization & Report Tests", () => {
         });
       } else {
         // Second attempt succeeds
+        isRetried = true;
         await route.fulfill({
           status: 202,
           contentType: "application/json",
@@ -441,6 +583,7 @@ test.describe("D25a: Mocked Finalization & Report Tests", () => {
 
     // Click retry again (Attempt 2 succeeds)
     await retryBtn.click();
+    await expect(page.locator("#final-status-badge")).toHaveText("refitting");
 
     // Both attempts must have used the EXACT SAME non-empty stable idempotency key
     expect(retryKeys.length).toBe(2);
@@ -451,6 +594,29 @@ test.describe("D25a: Mocked Finalization & Report Tests", () => {
   test("(M3) [MOCKED] post-start locks and prevention of selection switching", async ({
     page,
   }) => {
+    await setupMockCvContext(page);
+
+    // Final job
+    await page.route(`**/api/v1/jobs/fin-job-crash`, async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        json: {
+          job_id: "fin-job-crash",
+          experiment_id: testExpId,
+          kind: "finalization",
+          state: "failed",
+          cancel_requested: false,
+          stage: "evaluating",
+          created_at: new Date().toISOString(),
+          updated_at: new Date().toISOString(),
+          heartbeat_at: null,
+          safe_error: "Hardware breach during holdout evaluation",
+          progress: null,
+        },
+      });
+    });
+
     // Status returns locked_failed with durable evaluation_started_at
     await page.route(`**/api/v1/experiments/${testExpId}/finalization`, async (route) => {
       if (route.request().method() === "GET") {
@@ -502,6 +668,8 @@ test.describe("D25a: Mocked Finalization & Report Tests", () => {
   });
 
   test("(M4) [MOCKED] obsolete responses and manual reconnect", async ({ page }) => {
+    await setupMockCvContext(page);
+
     let returnFailure = true;
 
     await page.route(`**/api/v1/experiments/${testExpId}/finalization`, async (route) => {
@@ -526,6 +694,8 @@ test.describe("D25a: Mocked Finalization & Report Tests", () => {
             },
           });
         }
+      } else {
+        await route.continue();
       }
     });
 
@@ -537,11 +707,11 @@ test.describe("D25a: Mocked Finalization & Report Tests", () => {
 
     // Polling failure triggers disconnection alert with reconnect button
     await expect(page.locator("#finalization-error")).toBeVisible();
+    await expect(page.locator("#finalization-reconnect-btn")).toBeVisible();
 
     // Heal network and click reconnect
     returnFailure = false;
-    await page.locator("#close-finalization-btn").click();
-    await page.locator("#open-finalization-btn").click();
+    await page.locator("#finalization-reconnect-btn").click();
 
     // Recovers successfully
     await expect(page.locator("#final-selection-section")).toBeVisible();
@@ -550,48 +720,56 @@ test.describe("D25a: Mocked Finalization & Report Tests", () => {
   test("(M5) [MOCKED] classification matrix orientation, legacy sample absence, and unavailable error states", async ({
     page,
   }) => {
+    const classificationJobId = "66666666-6666-6666-6666-666666666666";
     const classificationExpId = "44444444-4444-4444-4444-444444444444";
     const classificationCandId = "55555555-5555-5555-5555-555555555555";
+    const classificationDigest = "c".repeat(64);
 
-    // Mock binary classification final result
-    await page.route(`**/api/v1/experiments/${classificationExpId}/leaderboard`, async (route) => {
-      await route.fulfill({
-        status: 200,
-        contentType: "application/json",
-        json: {
-          experiment_id: classificationExpId,
-          job_id: testJobId,
-          primary_metric: "F1",
-          direction: "maximize",
-          ranked: [
-            { candidate_id: classificationCandId, family: "logistic_regression", mean: 0.91, std: 0.02, mean_fit_seconds: 0.8, baseline_delta: 0.3, tied: false },
-          ],
-          unranked: [],
-          partition: "out_of_fold_training",
-        },
-      });
+    const mockClassificationCandidate = {
+      candidate_id: classificationCandId,
+      candidate_digest: classificationDigest,
+      task: "binary_classification",
+      family: "logistic_regression",
+      model_seed: 42,
+      split_sha256: "s".repeat(64),
+      primary_metric: "F1",
+      direction: "maximize",
+      expected_fold_indices: [0, 1, 2, 3, 4],
+      folds: [],
+      summary: [{ name: "F1", mean: 0.91, std: 0.02, valid_folds: 5, reason: null }],
+      total_seconds: 0.8,
+      run_config: null,
+      diagnostics: null,
+      eligible: true,
+    };
+
+    await setupMockCvContext(page, {
+      jobId: classificationJobId,
+      expId: classificationExpId,
+      primaryMetric: "F1",
+      direction: "maximize",
+      ranked: [
+        { candidate_id: classificationCandId, family: "logistic_regression", mean: 0.91, std: 0.02, mean_fit_seconds: 0.8, baseline_delta: 0.3, tied: false },
+      ],
+      candidates: [mockClassificationCandidate],
     });
 
-    await page.route(`**/api/v1/candidates/${classificationCandId}`, async (route) => {
+    await page.route(`**/api/v1/jobs/fin-job-clf-1`, async (route) => {
       await route.fulfill({
         status: 200,
         contentType: "application/json",
         json: {
-          candidate_id: classificationCandId,
-          candidate_digest: "c".repeat(64),
-          task: "binary_classification",
-          family: "logistic_regression",
-          model_seed: 42,
-          split_sha256: "s".repeat(64),
-          primary_metric: "F1",
-          direction: "maximize",
-          expected_fold_indices: [0, 1, 2, 3, 4],
-          folds: [],
-          summary: [{ name: "F1", mean: 0.91, std: 0.02, valid_folds: 5, reason: null }],
-          total_seconds: 0.8,
-          run_config: null,
-          diagnostics: null,
-          eligible: true,
+          job_id: "fin-job-clf-1",
+          experiment_id: classificationExpId,
+          kind: "finalization",
+          state: "completed",
+          cancel_requested: false,
+          stage: "completed",
+          created_at: new Date().toISOString(),
+          updated_at: new Date().toISOString(),
+          heartbeat_at: null,
+          safe_error: null,
+          progress: null,
         },
       });
     });
@@ -608,7 +786,7 @@ test.describe("D25a: Mocked Finalization & Report Tests", () => {
             finalization_id: "fin-clf-1",
             experiment_id: classificationExpId,
             candidate_id: classificationCandId,
-            candidate_digest: "c".repeat(64),
+            candidate_digest: classificationDigest,
             job_id: "fin-job-clf-1",
             evaluation_started_at: "2026-11-10T11:00:00Z",
             audit: [
@@ -620,7 +798,7 @@ test.describe("D25a: Mocked Finalization & Report Tests", () => {
               scope_id: "scope-clf-1",
               experiment_id: classificationExpId,
               candidate_id: classificationCandId,
-              candidate_digest: "c".repeat(64),
+              candidate_digest: classificationDigest,
               task: "binary_classification",
               primary_metric: "F1",
               primary_score: 0.91,
@@ -643,11 +821,13 @@ test.describe("D25a: Mocked Finalization & Report Tests", () => {
             },
           },
         });
+      } else {
+        await route.continue();
       }
     });
 
     await page.goto(
-      `/?api=${encodeURIComponent(apiBaseUrl)}&token=${encodeURIComponent(sessionToken)}#jobId=${testJobId}&experimentId=${classificationExpId}`,
+      `/?api=${encodeURIComponent(apiBaseUrl)}&token=${encodeURIComponent(sessionToken)}#jobId=${classificationJobId}&experimentId=${classificationExpId}`,
     );
 
     await page.locator("#open-finalization-btn").click();
@@ -671,21 +851,34 @@ test.describe("D25a: Mocked Finalization & Report Tests", () => {
   }) => {
     // CV Leaderboard has Candidate A (#1, score 0.10) and Candidate B (#2, score 0.30)
     // Candidate B is finalized and gets final holdout score 0.05
-    await page.route(`**/api/v1/experiments/${testExpId}/leaderboard`, async (route) => {
+    await setupMockCvContext(page, {
+      jobId: testJobId,
+      expId: testExpId,
+      primaryMetric: "RMSE",
+      direction: "minimize",
+      ranked: [
+        { candidate_id: candidateIdA, family: "ridge", mean: 0.10, std: 0.01, mean_fit_seconds: 1.0, baseline_delta: -0.40, tied: false },
+        { candidate_id: candidateIdB, family: "dummy", mean: 0.30, std: 0.02, mean_fit_seconds: 0.5, baseline_delta: 0.0, tied: false },
+      ],
+      candidates: [mockCandidateA, mockCandidateB],
+    });
+
+    await page.route(`**/api/v1/jobs/fin-job-1`, async (route) => {
       await route.fulfill({
         status: 200,
         contentType: "application/json",
         json: {
+          job_id: "fin-job-1",
           experiment_id: testExpId,
-          job_id: testJobId,
-          primary_metric: "RMSE",
-          direction: "minimize",
-          ranked: [
-            { candidate_id: candidateIdA, family: "ridge", mean: 0.10, std: 0.01, mean_fit_seconds: 1.0, baseline_delta: -0.40, tied: false },
-            { candidate_id: candidateIdB, family: "dummy", mean: 0.30, std: 0.02, mean_fit_seconds: 0.5, baseline_delta: 0.0, tied: false },
-          ],
-          unranked: [],
-          partition: "out_of_fold_training",
+          kind: "finalization",
+          state: "completed",
+          cancel_requested: false,
+          stage: "completed",
+          created_at: new Date().toISOString(),
+          updated_at: new Date().toISOString(),
+          heartbeat_at: null,
+          safe_error: null,
+          progress: null,
         },
       });
     });
@@ -724,6 +917,8 @@ test.describe("D25a: Mocked Finalization & Report Tests", () => {
             },
           },
         });
+      } else {
+        await route.continue();
       }
     });
 
@@ -953,6 +1148,10 @@ test.describe("D25a: Real Worker Finalization & Report Tests", () => {
     await expect(page.locator("#cv-leaderboard-card")).toBeVisible();
     await expect(page.locator("#report-download-card")).toBeVisible();
 
+    // Explicitly open Final Evaluation to obtain authoritative status
+    await page.locator("#open-finalization-btn").click();
+    await expect(page.locator("#final-evaluation-card")).toBeVisible();
+
     // Badge shows CV-only report
     await expect(page.locator("#report-holdout-badge")).toHaveText(
       "Holdout: Not evaluated (CV-only report)",
@@ -1085,7 +1284,14 @@ test.describe("D25a: Real Worker Finalization & Report Tests", () => {
       `/?api=${encodeURIComponent(realApiBaseUrl)}&token=${encodeURIComponent(realToken)}#jobId=${realJobId}&experimentId=${realExperimentId}`,
     );
 
+    await expect(page.locator("#cv-leaderboard-card")).toBeVisible();
     await expect(page.locator("#report-download-card")).toBeVisible();
+
+    // Reopen Final Evaluation after navigation and wait for backend evaluated state
+    await page.locator("#open-finalization-btn").click();
+    await expect(page.locator("#final-evaluation-card")).toBeVisible();
+    await expect(page.locator("#final-status-badge")).toHaveText("evaluated");
+
     await expect(page.locator("#report-holdout-badge")).toHaveText(
       "Holdout Evaluated (Complete Report)",
     );
@@ -1118,14 +1324,24 @@ assert "fonts.googleapis.com" not in html, "google fonts detected in report.html
 
 metrics = json.loads(z.read("metrics.json").decode("utf-8"))
 assert "final_evaluation" in metrics, "final_evaluation missing in metrics.json"
+assert metrics["final_evaluation"] is not None, "final_evaluation is None in metrics.json"
 print("ZIP_INSPECTION_PASSED")
 `;
 
     const repoRoot = path.resolve(__dirname, "../../../../");
-    const output = execSync(
-      `uv run --locked --no-sync python -c "${inspectScript.replace(/\n/g, " ").replace(/"/g, '\\"')}" "${finalReportPath.replace(/\\/g, "/")}"`,
-      { cwd: repoRoot },
-    ).toString();
+    const output = execFileSync(
+      "uv",
+      [
+        "run",
+        "--locked",
+        "--no-sync",
+        "python",
+        "-c",
+        inspectScript,
+        finalReportPath,
+      ],
+      { cwd: repoRoot, encoding: "utf-8" },
+    );
 
     expect(output).toContain("ZIP_INSPECTION_PASSED");
   });

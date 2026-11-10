@@ -24,6 +24,7 @@ export const ReportDownload: React.FC<ReportDownloadProps> = ({
   const [success, setSuccess] = useState<boolean>(false);
 
   const isHoldoutEvaluated = finalizationState === "evaluated";
+  const isStatusLoaded = finalizationState !== undefined && finalizationState !== null;
 
   const handleDownload = async () => {
     if (downloading || !experimentId) return;
@@ -67,9 +68,13 @@ export const ReportDownload: React.FC<ReportDownloadProps> = ({
             <Badge id="report-holdout-badge" className="bg-emerald-100 text-emerald-800 border-emerald-300">
               Holdout Evaluated (Complete Report)
             </Badge>
-          ) : (
+          ) : isStatusLoaded ? (
             <Badge id="report-holdout-badge" variant="outline" className="text-slate-600 border-slate-300">
               Holdout: Not evaluated (CV-only report)
+            </Badge>
+          ) : (
+            <Badge id="report-holdout-badge" variant="outline" className="text-slate-500 border-slate-200">
+              Holdout: Status not loaded
             </Badge>
           )}
         </div>

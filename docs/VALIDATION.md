@@ -3861,3 +3861,28 @@ Owner-confirmed independent verdict: **D21-W ACCEPT**, commit `059f18d`; tags `w
   - Removed unused pure `isPostStartLocked` declaration/expression from `FinalEvaluation.tsx` without modifying actual submission, retry, or rendering guards.
   - No changes made to `tsconfig.json`, suppression comments, any casts, tests, backend, or dependencies.
 - **Verification convention:** Verification remains strictly OWNER-RUN. No build, pytest, or browser tests run by implementer.
+
+## D25a UI E2E Fix (D25a-ui-fix2) — 2026-11-10
+
+- **Status: FIX PREPARED — VERIFICATION PENDING (OWNER-RUN).**
+- **Base:** Candidate `4dc14c6814cdbc11cbf05c5c6ebccb75173db3a4` (tag `d25a-ui-fix1-pre-review`).
+- **Owner-run verification results:** Production build passed cleanly. First finalization E2E run (`02-finalization-1.log`) completed 3 passed (R1–R3), 7 failed (M1–M6, R4). Subsequent verification invocations did not run.
+- **Closed findings remediated:**
+  - **(F1) Complete and non-conflicting mocked request fixtures (M1–M6):**
+    - M1: Replaced conflicting separate route handlers for `**/api/v1/experiments/${testExpId}/finalization` with unified handler explicitly routing GET and POST, eliminating swallowed GET requests that stalled candidate selection. Aligned status transitions (initial GET: `unselected`, POST and subsequent GET: `refitting`) and badge assertion with backend behavior.
+    - M2–M6: Extracted `setupMockCvContext` helper providing isolated, consistent CV job, experiment, leaderboard, candidate, and scenario-specific finalization job responses (`fin-job-failed`, `fin-job-retry-2`, `fin-job-crash`, `fin-job-clf-1`, `fin-job-1`) for each test case.
+    - Replaced mocked final-job `state: "crashed"` with backend-valid `"failed"`.
+    - M2: Configured consistent status transitions (initial and failed retry: `retryable_pre_evaluation`; successful retry: `refitting` with `fin-job-retry-2`).
+    - M5: Fixed classification fixture to use matching experiment and job identity (`classificationJobId`, `classificationExpId`).
+    - Substantive assertions and case structure preserved without timeouts or sleeps.
+  - **(F2) Manual reconnect behavior (M4):**
+    - Updated `FinalEvaluation.tsx` `fetchStatus` to set `isDisconnected(true)` upon initial status-fetch failure, immediately exposing the existing `#finalization-reconnect-btn`.
+    - Updated M4 test to directly exercise `#finalization-reconnect-btn` rather than closing and reopening the panel.
+  - **(F3) Authoritative report status boundary (ReportDownload, R1, R4):**
+    - Updated `ReportDownload.tsx` to distinguish uninitialized/unloaded status (`undefined`/`null` displays `Holdout: Status not loaded`) from authoritative non-evaluated status (`Holdout: Not evaluated (CV-only report)`) and evaluated status (`Holdout Evaluated (Complete Report)`).
+    - Preserved explicit Final Evaluation entry boundary (no auto-GET on comparison load).
+    - Updated R1 and R4 to explicitly open Final Evaluation to obtain authoritative status before expecting status badges.
+  - **(F4) Python ZIP inspection invocation (R4):**
+    - Replaced shell-interpolated, flattened `execSync` command with `execFileSync` passing multiline `inspectScript` and `finalReportPath` as separate arguments, preventing Python `SyntaxError`.
+    - Verified required members (`manifest.json`, `report.html`, `metrics.json`) and schema fields against `reports.py`.
+- **Verification convention:** Verification remains strictly OWNER-RUN. No build, pytest, or browser tests run by implementer.

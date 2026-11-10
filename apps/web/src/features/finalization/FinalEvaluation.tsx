@@ -131,6 +131,7 @@ export const FinalEvaluation: React.FC<FinalEvaluationProps> = ({
       }
     } catch (err) {
       if (generationRef.current !== currentGen) return;
+      setIsDisconnected(true);
       if (err instanceof ApiError) {
         setStatusError(`Failed to fetch finalization status (${err.code}): ${err.message}`);
       } else if (err instanceof Error) {
