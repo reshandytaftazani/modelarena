@@ -204,7 +204,7 @@ def test_queued_upload_can_be_loaded_by_separate_worker_after_reopening_store(tm
         assert (tmp_path / 'results' / attempt_id).exists()
         deletion = client.request('DELETE', f'/api/v1/datasets/{dataset_id}', json={'acknowledge': True})
         assert deletion.status_code == 202 and deletion.json()['state'] == 'deletion_pending'
-        assert not (tmp_path / 'results' / attempt_id).exists()
+        assert (tmp_path / 'results' / attempt_id).exists()
         assert (tmp_path / 'mlflow.sqlite3').exists()  # still not confirmed deleted
         assert client.get(f'/api/v1/configurations/{config_id}/profile').status_code == 409
         assert client.get(f'/api/v1/experiments/{experiment_id}/leaderboard').status_code == 409
@@ -271,6 +271,146 @@ def test_invalid_host_header_and_encoded_traversal_are_rejected(tmp_path):
             assert 'metadata.sqlite3' not in response.text
         duplicate_host = client.get('/health', headers=[('Host', 'localhost'), ('Host', 'evil.test')])
         assert duplicate_host.status_code == 400
+
+
+def test_cancelled_report_generation_waits_before_releasing_reference(tmp_path, monkeypatch):
+    import asyncio
+    from threading import Event
+    import pytest
+    from apps.api import main
+
+    repo, prepared, _, _ = prepared_fixture(tmp_path, TaskType.REGRESSION)
+    started, release = Event(), Event()
+
+    def generate(*args):
+        started.set()
+        assert release.wait(30)
+        return tmp_path / 'unused.zip'
+
+    monkeypatch.setattr(main, '_build_report', generate)
+    app = create_app(repo, session_token=TOKEN)
+    endpoint = next(route.endpoint for route in app.routes if getattr(route, 'path', None) ==
+                    '/api/v1/experiments/{experiment_id}/report')
+
+    async def exercise():
+        response = await endpoint(prepared.experiment_id)
+        task = asyncio.create_task(response({'type': 'http', 'method': 'GET', 'headers': [], 'extensions': {}},
+                                            lambda: None, lambda message: None))
+        try:
+            assert await asyncio.to_thread(started.wait, 30)
+            task.cancel()
+            await asyncio.sleep(0)
+            with repo._connection() as db:
+                assert db.execute('SELECT count(*) FROM report_references').fetchone()[0] == 1
+            assert not task.done()
+        finally:
+            release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        with repo._connection() as db:
+            assert db.execute('SELECT count(*) FROM report_references').fetchone()[0] == 0
+
+    asyncio.run(exercise())
+
+
+def test_cancelled_report_delivery_closes_file_before_releasing_reference(tmp_path, monkeypatch):
+    import asyncio
+    from contextlib import asynccontextmanager
+    from threading import Event
+    import pytest
+    from apps.api import main
+    from starlette.responses import FileResponse
+
+    repo, prepared, _, _ = prepared_fixture(tmp_path, TaskType.REGRESSION)
+    report = tmp_path / 'fixture.zip'
+    report.write_bytes(b'fixture content')
+    monkeypatch.setattr(main, '_build_report', lambda *args: report)
+    closed = Event()
+    original = FileResponse._open_file
+
+    @asynccontextmanager
+    async def observable_open(response):
+        try:
+            async with original(response) as stream:
+                yield stream
+        finally:
+            closed.set()
+
+    monkeypatch.setattr(FileResponse, '_open_file', observable_open)
+    app = create_app(repo, session_token=TOKEN)
+    endpoint = next(route.endpoint for route in app.routes if getattr(route, 'path', None) ==
+                    '/api/v1/experiments/{experiment_id}/report')
+
+    async def exercise():
+        entered = asyncio.Event()
+        blocked = asyncio.Event()
+
+        async def send(message):
+            if message['type'] == 'http.response.body':
+                entered.set()
+                await blocked.wait()
+
+        response = await endpoint(prepared.experiment_id)
+        scope = {'type': 'http', 'method': 'GET', 'headers': [], 'extensions': {}, 'asgi': {'spec_version': '2.4'}}
+        task = asyncio.create_task(response(scope, lambda: None, send))
+        await asyncio.wait_for(entered.wait(), timeout=30)
+        with repo._connection() as db:
+            assert db.execute('SELECT count(*) FROM report_references').fetchone()[0] == 1
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert closed.is_set()
+        with repo._connection() as db:
+            assert db.execute('SELECT count(*) FROM report_references').fetchone()[0] == 0
+
+    asyncio.run(exercise())
+
+
+def test_report_reference_covers_actual_open_file_and_range_errors(tmp_path, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from contextlib import asynccontextmanager
+    from threading import Event
+    import anyio
+    from starlette.responses import FileResponse
+    from tests.unit.test_reports import _create_cv_attempt
+
+    repo, prepared, run, _ = prepared_fixture(tmp_path, TaskType.BINARY_CLASSIFICATION)
+    _create_cv_attempt(repo, prepared, run, candidate_family='dummy')
+    with repo._connection() as db:
+        dataset_id = db.execute('SELECT dataset_id FROM configurations WHERE configuration_id='
+                                '(SELECT configuration_id FROM experiments WHERE experiment_id=?)',
+                                (prepared.experiment_id,)).fetchone()[0]
+    opened, release = Event(), Event()
+    original = FileResponse._open_file
+
+    @asynccontextmanager
+    async def blocked_open(response):
+        async with original(response) as stream:
+            opened.set()
+            await anyio.to_thread.run_sync(release.wait)
+            yield stream
+
+    monkeypatch.setattr(FileResponse, '_open_file', blocked_open)
+    app = create_app(repo, session_token=TOKEN)
+    with TestClient(app, base_url='http://localhost:8000', headers={'X-ModelArena-Token': TOKEN}) as client:
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            future = pool.submit(client.get, f'/api/v1/experiments/{prepared.experiment_id}/report')
+            try:
+                assert opened.wait(30)
+                with repo._transaction() as db:
+                    assert db.execute('SELECT count(*) FROM report_references WHERE dataset_id=?', (dataset_id,)).fetchone()[0] == 1
+                    db.execute("INSERT INTO audit_events(occurred_at,actor,entity_id,event) VALUES('now','test','unrelated','test')")
+                deletion = client.request('DELETE', f'/api/v1/datasets/{dataset_id}', json={'acknowledge': True})
+                assert deletion.status_code == 409
+            finally:
+                release.set()
+            assert future.result(timeout=30).status_code == 200
+        with repo._connection() as db:
+            assert db.execute('SELECT count(*) FROM report_references').fetchone()[0] == 0
+        invalid = client.get(f'/api/v1/experiments/{prepared.experiment_id}/report', headers={'Range': 'bytes=999999999-'})
+        assert invalid.status_code == 416
+        with repo._connection() as db:
+            assert db.execute('SELECT count(*) FROM report_references').fetchone()[0] == 0
 
 
 def test_get_experiment_report_endpoint(tmp_path):

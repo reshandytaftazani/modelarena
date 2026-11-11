@@ -211,7 +211,7 @@ def test_partition_preparation_cannot_recreate_files_after_deletion(tmp_path, mo
     from concurrent.futures import ThreadPoolExecutor
     from threading import Event
 
-    from apps.api.services import partitions
+    from apps.api.services import partitions, retention
     from apps.api.services.retention import request_deletion
     from ml.data.csv_io import validate_csv
 
@@ -232,6 +232,7 @@ def test_partition_preparation_cannot_recreate_files_after_deletion(tmp_path, mo
         return folder
 
     monkeypatch.setattr(partitions, "_folder", pause_after_check)
+    monkeypatch.setattr(retention, '_delete_details', lambda *args: (_ for _ in ()).throw(OSError('fixture interruption')))
     with ThreadPoolExecutor(max_workers=2) as executor:
         writing = executor.submit(partitions.save_training_partition, repo, prepared.experiment_id,
                                   data, prepared.context.split)
@@ -252,7 +253,8 @@ def test_partition_preparation_cannot_recreate_files_after_deletion(tmp_path, mo
     assert not (repo.path.parent / "datasets" / row["scope_id"]).exists()
 
 
-def test_partition_preparation_rejects_existing_deletion_intent(tmp_path):
+def test_partition_preparation_rejects_existing_deletion_intent(tmp_path, monkeypatch):
+    from apps.api.services import retention
     from apps.api.services.partitions import save_training_partition
     from apps.api.services.retention import request_deletion
     from ml.data.csv_io import validate_csv
@@ -264,6 +266,7 @@ def test_partition_preparation_rejects_existing_deletion_intent(tmp_path):
         row = db.execute("SELECT c.dataset_id,c.scope_id FROM experiments e JOIN configurations c "
                          "ON c.configuration_id=e.configuration_id WHERE e.experiment_id=?",
                          (prepared.experiment_id,)).fetchone()
+    monkeypatch.setattr(retention, '_delete_details', lambda *args: (_ for _ in ()).throw(OSError('fixture interruption')))
     request_deletion(repo, row["dataset_id"])
     with pytest.raises(ConflictError, match="deletion"):
         save_training_partition(repo, prepared.experiment_id, data, prepared.context.split)
@@ -395,7 +398,7 @@ def test_equivalent_upload_deletion_removes_shared_partitions(tmp_path):
         folder = tmp_path / 'datasets' / scope
         assert folder.exists()
         response = client.request('DELETE', f'/api/v1/datasets/{other}', json={'acknowledge': True})
-        assert response.status_code == 202
+        assert response.status_code == 200 and response.json()['state'] == 'deleted'
         assert not response.json()['file_cleanup_failed']
         assert not folder.exists()
 
@@ -420,12 +423,15 @@ def _upload_equivalent_fixture(repo, tmp_path, limits):
 
 def test_retry_after_equivalent_dataset_deletion_is_rejected(reservation, tmp_path):
     from apps.api.services.retention import request_deletion
+    from uuid import uuid4
 
     repo, _, run, selection, job, _ = reservation
     other = _upload_equivalent_fixture(repo, tmp_path, run.limits)
     repo.request_cancel(job.job_id)
     with repo._connection() as db:
         cv = db.execute("SELECT job_id FROM jobs WHERE kind='cv'").fetchone()[0]
+        # This retention path validates attempt IDs before deriving private paths.
+        db.execute("UPDATE candidates SET attempt_id=? WHERE job_id=?", (str(uuid4()), cv))
     repo.request_cancel(cv)
     assert request_deletion(repo, other)['state'] == 'deletion_pending'
     with pytest.raises(ConflictError, match='deletion'):
@@ -437,7 +443,7 @@ def test_retry_after_equivalent_dataset_deletion_is_rejected(reservation, tmp_pa
 def test_equivalent_upload_deletion_serializes_with_partition_preparation(tmp_path, monkeypatch):
     from concurrent.futures import ThreadPoolExecutor, TimeoutError
     from threading import Event
-    from apps.api.services import partitions
+    from apps.api.services import partitions, retention
     from apps.api.services.retention import request_deletion
     from ml.data.csv_io import validate_csv
 
@@ -462,6 +468,7 @@ def test_equivalent_upload_deletion_serializes_with_partition_preparation(tmp_pa
         return request_deletion(repo, other)
 
     monkeypatch.setattr(partitions, '_folder', pause)
+    monkeypatch.setattr(retention, '_delete_details', lambda *args: (_ for _ in ()).throw(OSError('fixture interruption')))
     with ThreadPoolExecutor(max_workers=2) as pool:
         writer = pool.submit(partitions.save_training_partition, repo, prepared.experiment_id, data, prepared.context.split)
         try:

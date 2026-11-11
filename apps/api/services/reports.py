@@ -808,6 +808,36 @@ def build_report(
     experiment_id_or_path: str | Path | None = None,
     output_path: Path | None = None,
 ) -> Path:
+    """Keep a durable deletion reference until generation and verification finish."""
+    if isinstance(repository_or_experiment_id, JobRepository):
+        repository = repository_or_experiment_id
+        if not isinstance(experiment_id_or_path, str):
+            raise TypeError("experiment_id must be a string")
+        experiment_id = experiment_id_or_path
+        target = output_path
+    elif isinstance(repository_or_experiment_id, str):
+        experiment_id = repository_or_experiment_id
+        if isinstance(experiment_id_or_path, JobRepository):
+            repository = experiment_id_or_path
+            target = output_path
+        else:
+            from apps.api.settings import load_settings
+            repository = JobRepository(load_settings().metadata_path)
+            target = Path(experiment_id_or_path) if isinstance(experiment_id_or_path, (str, Path)) else output_path
+    else:
+        raise TypeError("repository or experiment_id required")
+    reference_id = repository.register_report_reference(experiment_id)
+    try:
+        return _build_report(repository, experiment_id, target)
+    finally:
+        repository.release_report_reference(reference_id)
+
+
+def _build_report(
+    repository_or_experiment_id: JobRepository | str,
+    experiment_id_or_path: str | Path | None = None,
+    output_path: Path | None = None,
+) -> Path:
     """Build the offline HTML/JSON/inline-SVG ZIP report for an experiment.
 
     Only reads persisted database records, verified CV bundles, and verified

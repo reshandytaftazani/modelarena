@@ -24,7 +24,7 @@ export interface DatasetResponse {
 
 export interface DeletionResponse {
   dataset_id: string;
-  state: "deletion_pending";
+  state: "deletion_pending" | "deleted";
   file_cleanup_failed: boolean;
   disclosure: string;
 }

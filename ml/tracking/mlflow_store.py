@@ -1,11 +1,281 @@
 """Explicit local MLflow runs; no global tracking URI or autologging."""
 
+from contextlib import closing
 from pathlib import Path
+import importlib.metadata
+import json
 import math
+import os
+import sqlite3
+import stat
+from urllib.parse import urlsplit
+from urllib.request import url2pathname
 
 from mlflow.tracking import MlflowClient
 
 from ml.tracking.manifest import file_digest
+
+
+def _safe_existing_file(path: Path) -> bool:
+    """Distinguish an absent store from an unsafe or inaccessible store."""
+    path = path.absolute()
+    for part in (path, *path.parents):
+        try:
+            info = part.lstat()
+        except FileNotFoundError:
+            if part == path:
+                return False
+            raise
+        if stat.S_ISLNK(info.st_mode) or getattr(info, 'st_file_attributes', 0) & getattr(stat, 'FILE_ATTRIBUTE_REPARSE_POINT', 0x400):
+            raise OSError('Unsafe tracking path')
+    if not stat.S_ISREG(path.stat().st_mode) or path.resolve() != path:
+        raise OSError('Unsafe tracking store')
+    return True
+
+
+def preflight_tracking_store(home: Path, inventory: dict) -> Path | None:
+    """Passively validate the pinned SQLite schema before opening an MLflow store."""
+    if importlib.metadata.version('mlflow') != '3.17.2':
+        raise RuntimeError('Unsupported MLflow version')
+    if os.environ.get('MLFLOW_WORKSPACE') not in (None, '', 'default') or os.environ.get('MLFLOW_WORKSPACE_STORE_URI'):
+        raise RuntimeError('Unsupported tracking workspace configuration')
+    path = (Path(home).absolute() / 'mlflow.sqlite3')
+    if not _safe_existing_file(path):
+        if inventory['attempts']:
+            raise RuntimeError('Tracking store is missing for an attempted job')
+        return None
+
+    import mlflow
+    import mlflow.store.model_registry.dbmodels.models  # noqa: F401
+    import mlflow.store.tracking.dbmodels.models  # noqa: F401
+    import mlflow.store.workspace.dbmodels.models  # noqa: F401
+    from alembic.script import ScriptDirectory
+    from mlflow.store.db.base_sql_model import Base
+
+    head = ScriptDirectory(str(Path(mlflow.__file__).parent / 'store' / 'db_migrations')).get_current_head()
+    with closing(sqlite3.connect(path.as_uri() + '?mode=ro', uri=True)) as db:
+        db.execute('PRAGMA query_only=ON')
+        tables = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'")}
+        expected = set(Base.metadata.tables)
+        if tables != expected | {'alembic_version'}:
+            raise RuntimeError('Unsupported tracking schema tables')
+        if db.execute('SELECT version_num FROM alembic_version').fetchall() != [(head,)]:
+            raise RuntimeError('Unsupported tracking schema revision')
+        for name, table in Base.metadata.tables.items():
+            columns = {row[1] for row in db.execute(f'PRAGMA table_xinfo("{name}")')}
+            if not {column.name for column in table.columns}.issubset(columns):
+                raise RuntimeError('Unsupported tracking schema columns')
+            if 'workspace' in columns and db.execute(f'SELECT 1 FROM "{name}" WHERE workspace IS NULL OR workspace<>? LIMIT 1', ('default',)).fetchone():
+                raise RuntimeError('Unsupported tracking workspace')
+        if db.execute("SELECT 1 FROM experiments WHERE experiment_id=0 AND name='Default' AND workspace='default'").fetchone() is None:
+            raise RuntimeError('Default tracking experiment is unavailable')
+        if db.execute("SELECT 1 FROM workspaces WHERE name<>'default' LIMIT 1").fetchone():
+            raise RuntimeError('Unsupported tracking workspace')
+    return path
+
+
+def _tracking_associations(path: Path, experiment_ids: list[str], run_ids: list[str]) -> None:
+    """Reject unsupported resources that the pinned deletion code could affect."""
+    with closing(sqlite3.connect(path.as_uri() + '?mode=ro', uri=True)) as db:
+        db.execute('PRAGMA query_only=ON')
+        for exp in experiment_ids:
+            for table in ('trace_info', 'sql_trace_metric_daily_rollups', 'sql_span_cost_daily_rollups',
+                          'sql_assessment_daily_rollups', 'sql_trace_rollup_rebuild_queue', 'logged_models'):
+                if db.execute(f'SELECT 1 FROM "{table}" WHERE experiment_id=? LIMIT 1', (exp,)).fetchone():
+                    raise RuntimeError('Unsupported tracking experiment association')
+            tables = [row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'")]
+            for table in tables:
+                if table in ('experiments', 'experiment_tags', 'runs'):
+                    continue
+                columns = {row[1] for row in db.execute(f'PRAGMA table_xinfo("{table}")')}
+                if 'experiment_id' in columns and db.execute(f'SELECT 1 FROM "{table}" WHERE experiment_id=? LIMIT 1', (exp,)).fetchone():
+                    raise RuntimeError('Unsupported experiment-owned tracking record')
+        for run in run_ids:
+            if db.execute('SELECT 1 FROM logged_models WHERE source_run_id=? LIMIT 1', (run,)).fetchone():
+                raise RuntimeError('Unsupported logged model association')
+            for table, column in (('issues', 'source_run_id'), ('logged_model_metrics', 'run_id')):
+                if db.execute(f'SELECT 1 FROM "{table}" WHERE "{column}"=? LIMIT 1', (run,)).fetchone():
+                    raise RuntimeError('Unsupported tracking run association')
+            if db.execute('SELECT 1 FROM assessments WHERE run_id=? OR instr(assessment_metadata,?)>0 LIMIT 1',
+                          (run, run)).fetchone():
+                raise RuntimeError('Unsupported assessment association')
+        for metadata, in db.execute('SELECT assessment_metadata FROM assessments WHERE assessment_metadata IS NOT NULL'):
+            try:
+                json.loads(metadata)
+            except (TypeError, ValueError):
+                raise RuntimeError('Ambiguous assessment metadata') from None
+        for identity in experiment_ids + run_ids:
+            for table in ('inputs', 'entity_associations'):
+                if db.execute(f'SELECT 1 FROM "{table}" WHERE source_id=? OR destination_id=? LIMIT 1',
+                              (identity, identity)).fetchone():
+                    raise RuntimeError('Unsupported tracking entity association')
+
+
+def discover_tracking(home: Path, path: Path, inventory: dict) -> dict:
+    """Discover all target MLflow resources, including deleted runs, without mutation."""
+    from mlflow.entities import ViewType
+
+    uri = 'sqlite:///' + path.as_posix()
+    client = MlflowClient(tracking_uri=uri, registry_uri=uri, workspace_store_uri=uri)
+    selected = {}
+    token = None
+    while True:
+        page = client.search_experiments(view_type=ViewType.ALL, page_token=token)
+        for experiment in page:
+            for app_id in inventory['experiments']:
+                if experiment.name == 'modelarena-' + app_id:
+                    selected[experiment.experiment_id] = app_id
+        token = page.token
+        if not token:
+            break
+    jobs = {job['job_id']: job for job in inventory['jobs']}
+    runs = {}
+    for experiment_id, app_id in selected.items():
+        token = None
+        while True:
+            page = client.search_runs([experiment_id], run_view_type=ViewType.ALL, page_token=token)
+            for run in page:
+                tags = run.data.tags
+                job = jobs.get(tags.get('modelarena.job_id'))
+                if (job is None or tags.get('modelarena.experiment_id') != app_id
+                        or job['experiment_id'] != app_id or not job['attempt_id']
+                        or tags.get('modelarena.attempt_id') != job['attempt_id']):
+                    raise RuntimeError('Unattributable tracking run')
+                run_id = run.info.run_id
+                if len(run_id) != 32 or any(c not in '0123456789abcdef' for c in run_id):
+                    raise RuntimeError('Invalid tracking run identity')
+                expected = (Path(home).absolute() / 'mlflow-artifacts' / run_id / 'artifacts')
+                uri = urlsplit(run.info.artifact_uri)
+                actual = Path(url2pathname(uri.path)).absolute()
+                if uri.scheme != 'file' or uri.netloc not in ('', 'localhost') or uri.query or uri.fragment or os.path.normcase(str(actual)) != os.path.normcase(str(expected)):
+                    raise RuntimeError('Unsafe tracking artifact URI')
+                for part in (expected, *expected.parents):
+                    try:
+                        info = part.lstat()
+                    except FileNotFoundError:
+                        continue
+                    if stat.S_ISLNK(info.st_mode) or getattr(info, 'st_file_attributes', 0) & getattr(stat, 'FILE_ATTRIBUTE_REPARSE_POINT', 0x400):
+                        raise RuntimeError('Unsafe tracking artifact path')
+                runs[run_id] = {'experiment_id': experiment_id, 'artifact_path': str(expected)}
+            token = page.token
+            if not token:
+                break
+    previous = inventory.get('tracking', {})
+    with closing(sqlite3.connect(path.as_uri() + '?mode=ro', uri=True)) as db:
+        for app_id in inventory['experiments']:
+            rows = list(db.execute('SELECT experiment_id FROM experiments WHERE name=?', ('modelarena-' + app_id,)))
+            if any(str(row[0]) not in selected for row in rows):
+                raise RuntimeError('Tracking discovery was incomplete')
+            tagged = db.execute("SELECT run_uuid FROM tags WHERE key='modelarena.experiment_id' AND value=?", (app_id,))
+            if any(row[0] not in runs for row in tagged):
+                raise RuntimeError('Tracking run attribution was incomplete')
+        for experiment_id in selected:
+            stored = {row[0] for row in db.execute('SELECT run_uuid FROM runs WHERE experiment_id=?', (experiment_id,))}
+            discovered = {key for key, value in runs.items() if value['experiment_id'] == experiment_id}
+            if stored != discovered:
+                raise RuntimeError('Tracking run discovery was incomplete')
+        for experiment_id, app_id in previous.get('experiments', {}).items():
+            row = db.execute('SELECT name FROM experiments WHERE experiment_id=?', (experiment_id,)).fetchone()
+            if row is not None and row[0] != 'modelarena-' + app_id:
+                raise RuntimeError('Persisted tracking experiment identity was reused')
+        for run_id in previous.get('runs', {}):
+            present = db.execute('SELECT 1 FROM runs WHERE run_uuid=?', (run_id,)).fetchone()
+            if present is not None and run_id not in runs:
+                raise RuntimeError('Persisted tracking run identity was reused')
+    previous_experiments = previous.get('experiments', {})
+    previous_runs = previous.get('runs', {})
+    for key, value in previous_experiments.items():
+        if key in selected and selected[key] != value:
+            raise RuntimeError('Tracking experiment identity changed')
+        selected[key] = value
+    for key, value in previous_runs.items():
+        if key in runs and runs[key] != value:
+            raise RuntimeError('Tracking run identity changed')
+        runs[key] = value
+    for run_id, record in runs.items():
+        expected = Path(home).absolute() / 'mlflow-artifacts' / run_id / 'artifacts'
+        if (len(run_id) != 32 or any(c not in '0123456789abcdef' for c in run_id)
+                or record['experiment_id'] not in selected
+                or os.path.normcase(record['artifact_path']) != os.path.normcase(str(expected))):
+            raise RuntimeError('Persisted tracking inventory is invalid')
+    if any(run_id not in runs for run_id in inventory.get('candidate_runs', [])):
+        raise RuntimeError('Candidate tracking run is unavailable')
+    _tracking_associations(path, list(selected), list(runs))
+    return {'experiments': selected, 'runs': runs}
+
+
+def verify_tracking_absent(path: Path, tracking: dict) -> None:
+    _tracking_associations(path, list(tracking['experiments']), list(tracking['runs']))
+    with closing(sqlite3.connect(path.as_uri() + '?mode=ro', uri=True)) as db:
+        db.execute('PRAGMA query_only=ON')
+        for run, record in tracking['runs'].items():
+            artifact = Path(record['artifact_path'])
+            for part in (artifact, *artifact.parents):
+                try:
+                    info = part.lstat()
+                except FileNotFoundError:
+                    continue
+                if stat.S_ISLNK(info.st_mode) or getattr(info, 'st_file_attributes', 0) & getattr(stat, 'FILE_ATTRIBUTE_REPARSE_POINT', 0x400):
+                    raise RuntimeError('Unsafe tracking artifact path')
+                if part == artifact:
+                    raise RuntimeError('Tracking artifact remains')
+            if db.execute('SELECT 1 FROM runs WHERE run_uuid=?', (run,)).fetchone():
+                raise RuntimeError('Tracking run remains')
+            for table in ('metrics', 'latest_metrics', 'params', 'tags'):
+                if db.execute(f'SELECT 1 FROM "{table}" WHERE run_uuid=? LIMIT 1', (run,)).fetchone():
+                    raise RuntimeError('Tracking run child remains')
+        for experiment in tracking['experiments']:
+            for table in ('experiments', 'runs', 'experiment_tags'):
+                if db.execute(f'SELECT 1 FROM "{table}" WHERE experiment_id=? LIMIT 1', (experiment,)).fetchone():
+                    raise RuntimeError('Tracking experiment record remains')
+
+
+def purge_tracking(path: Path, tracking: dict, remove_directory) -> None:
+    """Purge only inventoried tracking resources using the pinned GC selectors."""
+    from mlflow.cli import _gc_tracking_resources
+    from mlflow.entities import ViewType
+    from mlflow.tracking._tracking_service.utils import _get_store
+
+    uri = 'sqlite:///' + path.as_posix()
+    client = MlflowClient(tracking_uri=uri, registry_uri=uri, workspace_store_uri=uri)
+    store = _get_store(store_uri=uri, artifact_uri=None)
+    _tracking_associations(path, list(tracking['experiments']), list(tracking['runs']))
+    for run_id, record in tracking['runs'].items():
+        remove_directory(Path(record['artifact_path']))
+        with closing(sqlite3.connect(path.as_uri() + '?mode=ro', uri=True)) as db:
+            row = db.execute('SELECT lifecycle_stage FROM runs WHERE run_uuid=?', (run_id,)).fetchone()
+        if row is not None:
+            if row[0] == 'active':
+                client.delete_run(run_id)
+            elif row[0] != 'deleted':
+                raise RuntimeError('Unsupported run lifecycle')
+            _gc_tracking_resources(backend_store=store, run_ids=[run_id], experiment_ids=None,
+                                   logged_model_ids=None, older_than=None, time_delta=0,
+                                   skip_experiments=True, skip_logged_models=True, ignore_not_found=False)
+        verify_tracking_absent(path, {'runs': {run_id: record}, 'experiments': {}})
+    for experiment_id in tracking['experiments']:
+        with closing(sqlite3.connect(path.as_uri() + '?mode=ro', uri=True)) as db:
+            row = db.execute('SELECT lifecycle_stage FROM experiments WHERE experiment_id=?', (experiment_id,)).fetchone()
+        if row is None:
+            verify_tracking_absent(path, {'runs': {}, 'experiments': {experiment_id: tracking['experiments'][experiment_id]}})
+            continue
+        token = None
+        while True:
+            page = client.search_runs([experiment_id], run_view_type=ViewType.ALL, page_token=token)
+            if page:
+                raise RuntimeError('Tracking experiment still has runs')
+            token = page.token
+            if not token:
+                break
+        _tracking_associations(path, [experiment_id], [])
+        if row[0] == 'active':
+            client.delete_experiment(experiment_id)
+        elif row[0] != 'deleted':
+            raise RuntimeError('Unsupported experiment lifecycle')
+        _gc_tracking_resources(backend_store=store, run_ids=[], experiment_ids=[experiment_id],
+                               logged_model_ids=None, older_than=None, time_delta=0,
+                               skip_experiments=False, skip_logged_models=True, ignore_not_found=False)
+    verify_tracking_absent(path, tracking)
 
 
 def track_attempt(home: Path, job, candidates: list[dict]) -> tuple[dict, MlflowClient]:

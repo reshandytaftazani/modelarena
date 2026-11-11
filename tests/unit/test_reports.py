@@ -207,6 +207,33 @@ def test_regression_report_uses_persisted_sample_or_marks_legacy(tmp_path, resid
         assert "full holdout" in verified["metrics"]["final_evaluation"]["residual_disclosure"]
 
 
+def test_report_reference_is_released_on_generation_error(tmp_path, monkeypatch):
+    from apps.api.services import reports
+    repo, prepared, _, _ = prepared_fixture(tmp_path, TaskType.BINARY_CLASSIFICATION)
+
+    def fail(repository, experiment_id, output_path):
+        with repository._connection() as db:
+            assert db.execute('SELECT count(*) FROM report_references').fetchone()[0] == 1
+        raise RuntimeError('generation failed')
+
+    monkeypatch.setattr(reports, '_build_report', fail)
+    with pytest.raises(RuntimeError, match='generation failed'):
+        build_report(repo, prepared.experiment_id)
+    with repo._connection() as db:
+        assert db.execute('SELECT count(*) FROM report_references').fetchone()[0] == 0
+
+
+def test_report_reference_remains_if_release_fails(tmp_path, monkeypatch):
+    from apps.api.services import reports
+    repo, prepared, _, _ = prepared_fixture(tmp_path, TaskType.BINARY_CLASSIFICATION)
+    monkeypatch.setattr(reports, '_build_report', lambda *args: tmp_path / 'report.zip')
+    monkeypatch.setattr(repo, 'release_report_reference', lambda reference: (_ for _ in ()).throw(OSError('release failed')))
+    with pytest.raises(OSError, match='release failed'):
+        build_report(repo, prepared.experiment_id)
+    with repo._connection() as db:
+        assert db.execute('SELECT count(*) FROM report_references').fetchone()[0] == 1
+
+
 def test_build_report_cv_only(tmp_path):
     repo, prepared, run, _ = prepared_fixture(tmp_path, TaskType.BINARY_CLASSIFICATION)
     _create_cv_attempt(repo, prepared, run, candidate_family="dummy")

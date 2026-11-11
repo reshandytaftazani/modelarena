@@ -30,7 +30,8 @@ def configure(repository: JobRepository, dataset_id: str, config: DatasetConfig,
                             (data.canonical_sha256, config.target, str(config.task))).fetchone()
     states = {tombstone, marker[0] if marker else None}
     holdout_lock = 'consumed' if 'consumed' in states else 'reserved' if 'reserved' in states else None
-    prepared = prepare_experiment(repository, data, config, RunConfig(split_seed=split_seed, limits=limits))
+    prepared = prepare_experiment(repository, data, config, RunConfig(split_seed=split_seed, limits=limits),
+                                  expected_dataset_id=dataset_id)
     with repository._connection() as db:
         row = db.execute("SELECT configuration_id FROM experiments WHERE experiment_id=?", (prepared.experiment_id,)).fetchone()
     return {"configuration_id": row[0], "profile": asdict(prepared.profile), "holdout_lock": holdout_lock}
@@ -58,7 +59,8 @@ def create_experiment(repository: JobRepository, configuration_id: str, primary_
     data = load_dataset(repository, saved["dataset_id"], limits)
     run = RunConfig(split_seed=saved["split_seed"], model_seed=model_seed,
                     primary_metric=primary_metric, limits=limits)
-    prepared = prepare_experiment(repository, data, saved["config"], run)
+    prepared = prepare_experiment(repository, data, saved["config"], run,
+                                  expected_dataset_id=saved["dataset_id"])
     with repository._connection() as db:
         row = db.execute("SELECT configuration_id FROM experiments WHERE experiment_id=?", (prepared.experiment_id,)).fetchone()
     if row[0] != configuration_id:

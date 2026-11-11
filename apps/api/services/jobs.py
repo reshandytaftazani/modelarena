@@ -19,7 +19,8 @@ class PreparedExperiment:
 
 
 def prepare_experiment(repository: JobRepository, data: ValidatedDataset,
-                       config: DatasetConfig, run: RunConfig) -> PreparedExperiment:
+                       config: DatasetConfig, run: RunConfig, *,
+                       expected_dataset_id: str | None = None) -> PreparedExperiment:
     """Trusted data boundary, not an arbitrary-path or model-execution endpoint.
 
     Task integrity, duplicate acknowledgement and all-fold/inner feasibility
@@ -30,7 +31,8 @@ def prepare_experiment(repository: JobRepository, data: ValidatedDataset,
     context = TrainingContext(training_from_manifest(configured, split), split)
     profile = profile_training(context.training)
     make_classical(config.task, run.family, run.model_seed)
-    experiment_id = repository.register_experiment(data, config, split, run, profile)
+    experiment_id = repository.register_experiment(data, config, split, run, profile,
+                                                   expected_dataset_id=expected_dataset_id)
     from apps.api.services.partitions import save_training_partition
     save_training_partition(repository, experiment_id, data, split)
     return PreparedExperiment(experiment_id, context, profile)

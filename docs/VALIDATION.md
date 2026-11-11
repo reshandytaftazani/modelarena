@@ -1,5 +1,9 @@
 # Validation evidence
 
+## D25b authorization — 2026-11-11
+
+Owner approved the reviewed protocol and four decisions, the original 13-file scope, and a 12–20 focused-hour implementation allowance. On 2026-11-11 the owner additionally approved `workflow.py` and `jobs.py` and an optional internal expected-dataset-ID check to fence stale API preparation while preserving direct preparation. Schema 8, targeted cleanup and focused test code are prepared; tests, builds, workers, training, purge and database maintenance were not run. Verification remains owner-run. D25b is not accepted; G3 remains frozen/BLOCKED and production PRODUCTION_UNQUALIFIED.
+
 ## D25a UI acceptance ? 2026-11-11
 
 Owner supplied independent Terra verdict **D25a UI ACCEPT** on `7aafdbdc5875d1d026873ac9b9477fd49ccbe736` (`d25a-ui-fix6-pre-review`). Complete audit finished; F1?F3 and T1/T2 closed; no production defect proven. The documented private React test-harness limitation remains.

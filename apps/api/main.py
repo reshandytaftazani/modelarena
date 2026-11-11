@@ -1,9 +1,10 @@
 """Restricted local transport for persisted job state and CV comparisons.
 
-This factory does not start a server or worker. Deletion remains incomplete.
+This factory does not start a server or worker.
 """
 
 from dataclasses import asdict
+import asyncio
 import hmac
 from typing import Literal
 from urllib.parse import urlsplit
@@ -11,7 +12,7 @@ from uuid import UUID
 
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.middleware.trustedhost import TrustedHostMiddleware
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from python_multipart.exceptions import MultipartParseError
@@ -24,7 +25,7 @@ from apps.api.services.datasets import MultipartUpload, UploadError, publish_upl
 from apps.api.services.workflow import configuration, configure, create_experiment
 from apps.api.services.retention import deletion_disclosure, request_deletion
 from apps.api.services.finalization import get_finalization_status, reserve, retry
-from apps.api.services.reports import build_report
+from apps.api.services.reports import _build_report
 from apps.api.workers.presence import worker_status
 from apps.api.security import RequestContextMiddleware, error_response
 from ml.contracts import (DatasetConfig, DatasetProfile, FeatureColumn, FeatureSchema, FeatureType,
@@ -93,7 +94,7 @@ class CandidateResponse(BaseModel):
 
 class DeletionResponse(BaseModel):
     dataset_id: str
-    state: Literal["deletion_pending"]
+    state: Literal["deletion_pending", "deleted"]
     file_cleanup_failed: bool
     disclosure: str
 
@@ -337,11 +338,13 @@ def create_app(repository: JobRepository, *, session_token: str,
                 await run_in_threadpool(upload.cleanup)
 
     @app.delete("/api/v1/datasets/{dataset_id}", status_code=202, response_model=DeletionResponse)
-    async def delete_dataset(dataset_id: str, request: Request):
+    async def delete_dataset(dataset_id: str, request: Request, response: Response):
         body = await _body(request, DeletionInput)
         if not body.acknowledge:
             return _error(422, "acknowledgement_required")
-        return await run_in_threadpool(request_deletion, repository, _opaque_id(dataset_id))
+        result = await run_in_threadpool(request_deletion, repository, _opaque_id(dataset_id))
+        response.status_code = 200 if result['state'] == 'deleted' else 202
+        return result
 
     @app.get("/api/v1/datasets/{dataset_id}/deletion-disclosure", response_model=DeletionDisclosure)
     def get_deletion_disclosure(dataset_id: str):
@@ -470,13 +473,55 @@ def create_app(repository: JobRepository, *, session_token: str,
 
     @app.get("/api/v1/experiments/{experiment_id}/report")
     async def get_report_route(experiment_id: str):
-        from fastapi.responses import FileResponse
         experiment_id = _opaque_id(experiment_id)
-        path = await run_in_threadpool(build_report, repository, experiment_id)
-        return FileResponse(
-            path,
-            media_type="application/zip",
-            filename=f"modelarena-report-{experiment_id}.zip",
-        )
+
+        class ReportResponse(Response):
+            async def __call__(self, scope, receive, send):
+                reference = None
+
+                def generate_owned():
+                    owned = repository.register_report_reference(experiment_id)
+                    try:
+                        return owned, _build_report(repository, experiment_id)
+                    except BaseException:
+                        repository.release_report_reference(owned)
+                        raise
+
+                async def finish_owned(task):
+                    while True:
+                        try:
+                            return await asyncio.shield(task)
+                        except asyncio.CancelledError:
+                            if task.done():
+                                return task.result()
+
+                try:
+                    task = asyncio.create_task(run_in_threadpool(generate_owned))
+                    try:
+                        reference, path = await asyncio.shield(task)
+                    except asyncio.CancelledError:
+                        reference, _ = await finish_owned(task)
+                        raise
+                    response = FileResponse(path, media_type="application/zip",
+                                            filename=f"modelarena-report-{experiment_id}.zip")
+                    # FileResponse must close the file itself before returning.
+                    scope = dict(scope)
+                    scope["extensions"] = {key: value for key, value in scope.get("extensions", {}).items()
+                                           if key != "http.response.pathsend"}
+                    delivery = asyncio.create_task(response(scope, receive, send))
+                    try:
+                        await asyncio.shield(delivery)
+                    except asyncio.CancelledError:
+                        delivery.cancel()
+                        try:
+                            await finish_owned(delivery)
+                        except asyncio.CancelledError:
+                            pass
+                        raise
+                finally:
+                    if reference is not None:
+                        await finish_owned(asyncio.create_task(run_in_threadpool(repository.release_report_reference, reference)))
+
+        return ReportResponse()
 
     return app

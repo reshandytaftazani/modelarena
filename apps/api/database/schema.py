@@ -1,6 +1,6 @@
 """Application schema and additive worker-identity migration, applied explicitly."""
 
-SCHEMA_VERSION = 7
+SCHEMA_VERSION = 8
 
 # Fresh coordinated fixtures only. Never used by the legacy migration path.
 COORDINATED_SQL = """
@@ -101,6 +101,15 @@ DELETION_INTENTS_SQL = """
 CREATE TABLE IF NOT EXISTS deletion_intents (
     dataset_id TEXT PRIMARY KEY REFERENCES datasets(dataset_id),
     created_at TEXT NOT NULL
+);
+"""
+
+REPORT_REFERENCES_SQL = """
+CREATE TABLE IF NOT EXISTS report_references (
+    reference_id TEXT PRIMARY KEY,
+    dataset_id TEXT NOT NULL REFERENCES datasets(dataset_id),
+    pid INTEGER NOT NULL,
+    process_created REAL NOT NULL
 );
 """
 

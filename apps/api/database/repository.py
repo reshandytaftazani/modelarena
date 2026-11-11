@@ -22,10 +22,10 @@ from typing import Iterator
 from uuid import uuid4
 
 import secrets
-from apps.api.database.schema import (COLLECTOR_ADMISSION_SQL, DELETION_INTENTS_SQL, EVALUATION_AUTH_SQL, FINALIZATIONS_SQL, JOB_PROGRESS_SQL, SCHEMA_SQL, SCHEMA_VERSION,
+from apps.api.database.schema import (COLLECTOR_ADMISSION_SQL, DELETION_INTENTS_SQL, EVALUATION_AUTH_SQL, FINALIZATIONS_SQL, JOB_PROGRESS_SQL, REPORT_REFERENCES_SQL, SCHEMA_SQL, SCHEMA_VERSION,
                                       SCOPE_LOCK_MARKERS_SQL, SCOPE_TOMBSTONES_SQL,
                                       WORKER_PRESENCE_SQL, WORKER_PROCESSES_SQL)
-from apps.api.workers.monitor import process_liveness
+from apps.api.workers.monitor import process_creation_time, process_liveness
 from apps.api.workers.control import check_safe_error, check_stage, check_state
 from ml.contracts import DatasetConfig, DatasetProfile, FrozenSelection, ResourceLimits, RunConfig, SplitManifest, TaskType, TrainingContext
 from typing import TYPE_CHECKING
@@ -214,11 +214,15 @@ class JobRepository:
     def _initialize(self) -> None:
         with self._connection() as db:
             version = db.execute("PRAGMA user_version").fetchone()[0]
-            if version not in (0, 1, 2, 3, 4, 5, 6, SCHEMA_VERSION):
+            if version not in (0, 1, 2, 3, 4, 5, 6, 7, SCHEMA_VERSION):
                 raise ValueError("Unsupported metadata schema version")
             if version == SCHEMA_VERSION:
                 return
             db.execute("PRAGMA journal_mode=WAL")
+            legacy_foreign_keys = version in (1, 2, 3, 4)
+            if legacy_foreign_keys:
+                # SQLite cannot change foreign_keys inside the migration transaction.
+                db.execute("PRAGMA foreign_keys=OFF")
             self._begin(db)
             try:
                 # Recheck after acquiring the lock: another initializer may win.
@@ -235,6 +239,8 @@ class JobRepository:
                 elif version == 6:
                     db.execute(COLLECTOR_ADMISSION_SQL)
                     db.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
+                elif version == 7:
+                    pass
                 elif version == 5:
                     db.execute(EVALUATION_AUTH_SQL)
                     cols = {row[1] for row in db.execute("PRAGMA table_info(finalizations)").fetchall()}
@@ -292,14 +298,52 @@ class JobRepository:
                     db.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
                 elif version != SCHEMA_VERSION:
                     raise ValueError("Unsupported metadata schema version")
+                if version != SCHEMA_VERSION:
+                    columns = {row[1] for row in db.execute("PRAGMA table_info(deletion_intents)")}
+                    for name, kind in (("inventory_json", "TEXT"), ("cleanup_owner", "TEXT"),
+                                       ("cleanup_pid", "INTEGER"), ("cleanup_created", "REAL")):
+                        if name not in columns:
+                            db.execute(f"ALTER TABLE deletion_intents ADD COLUMN {name} {kind}")
+                    db.execute(REPORT_REFERENCES_SQL)
+                    db.execute("CREATE UNIQUE INDEX IF NOT EXISTS one_cleanup_owner ON deletion_intents((1)) WHERE cleanup_owner IS NOT NULL")
+                    db.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
                 db.execute(COLLECTOR_ADMISSION_SQL)
+                if legacy_foreign_keys and db.execute("PRAGMA foreign_key_check").fetchone():
+                    raise ValueError("Legacy metadata has invalid foreign keys")
                 db.commit()
+                if legacy_foreign_keys:
+                    db.execute("PRAGMA foreign_keys=ON")
             except BaseException:
                 db.rollback()
                 raise
 
+    def register_report_reference(self, experiment_id: str) -> str:
+        """Arbitrate report creation with deletion without holding a writer lock."""
+        reference_id = str(uuid4())
+        pid = os.getpid()
+        created = process_creation_time(pid)
+        with self._transaction() as db:
+            row = db.execute(
+                "SELECT d.dataset_id,d.canonical_sha256 FROM experiments e "
+                "JOIN configurations c ON c.configuration_id=e.configuration_id "
+                "JOIN datasets d ON d.dataset_id=c.dataset_id WHERE e.experiment_id=?",
+                (experiment_id,)).fetchone()
+            if row is None:
+                raise NotFoundError(f"Experiment '{experiment_id}' not found")
+            if db.execute("SELECT 1 FROM deletion_intents i JOIN datasets d ON d.dataset_id=i.dataset_id "
+                          "WHERE d.canonical_sha256=?", (row["canonical_sha256"],)).fetchone():
+                raise ConflictError("Dataset deletion is pending")
+            db.execute("INSERT INTO report_references(reference_id,dataset_id,pid,process_created) VALUES(?,?,?,?)",
+                       (reference_id, row["dataset_id"], pid, created))
+        return reference_id
+
+    def release_report_reference(self, reference_id: str) -> None:
+        with self._transaction() as db:
+            db.execute("DELETE FROM report_references WHERE reference_id=?", (reference_id,))
+
     def register_experiment(self, data: ValidatedDataset, config: DatasetConfig,
-                            split: SplitManifest, run: RunConfig, profile: DatasetProfile) -> str:
+                            split: SplitManifest, run: RunConfig, profile: DatasetProfile, *,
+                            expected_dataset_id: str | None = None) -> str:
         """Persist validated service metadata, never feature/target records.
 
         Dataset/config feasibility and profiling are completed before entering
@@ -319,7 +363,16 @@ class JobRepository:
         payload_hash = _digest(_json([split.manifest_sha256, config_json, run_json, primary]))
         now = _now()
         with self._transaction() as db:
-            dataset = db.execute("SELECT dataset_id FROM datasets WHERE raw_sha256=?", (data.raw_sha256,)).fetchone()
+            if expected_dataset_id is None:
+                dataset = db.execute("SELECT dataset_id,raw_sha256,canonical_sha256 FROM datasets WHERE raw_sha256=?",
+                                     (data.raw_sha256,)).fetchone()
+            else:
+                dataset = db.execute("SELECT dataset_id,raw_sha256,canonical_sha256 FROM datasets WHERE dataset_id=?",
+                                     (expected_dataset_id,)).fetchone()
+                if dataset is None:
+                    raise NotFoundError("Dataset not found")
+                if dataset["raw_sha256"] != data.raw_sha256 or dataset["canonical_sha256"] != data.canonical_sha256:
+                    raise ConflictError("Stored dataset does not match its identity")
             dataset_id = dataset[0] if dataset else str(uuid4())
             if db.execute("SELECT 1 FROM deletion_intents i JOIN datasets d ON d.dataset_id=i.dataset_id "
                           "WHERE d.canonical_sha256=?", (data.canonical_sha256,)).fetchone():
