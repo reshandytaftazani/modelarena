@@ -7,6 +7,7 @@ from ctypes import wintypes as w
 from dataclasses import dataclass
 import os
 from pathlib import Path
+import re
 import threading
 from typing import Iterator
 
@@ -18,6 +19,36 @@ class WindowsAdmissionError(RuntimeError):
 def require_windows() -> None:
     if os.name != "nt":
         raise WindowsAdmissionError("UNSUPPORTED_PLATFORM")
+
+
+def _validate_simulated_registry_dacl(observation: dict, enrolled_sid: str) -> None:
+    """Check an in-memory canonical profile, not actual or effective Windows rights."""
+    system_sid = "S-1-5-18"
+    administrators_sid = "S-1-5-32-544"
+    if (type(enrolled_sid) is not str or len(enrolled_sid) > 184
+            or re.fullmatch(r"S-1-(?:0|[1-9][0-9]*)(?:-(?:0|[1-9][0-9]*))*", enrolled_sid) is None):
+        raise WindowsAdmissionError("SIMULATED_REGISTRY_DACL_INVALID")
+    parts = enrolled_sid.split("-")
+    if (int(parts[2]) >= 2**48 or len(parts[3:]) > 15
+            or any(int(part) >= 2**32 for part in parts[3:])
+            or enrolled_sid in {system_sid, administrators_sid, "S-1-1-0", "S-1-5-32-545", "S-1-5-11"}):
+        raise WindowsAdmissionError("SIMULATED_REGISTRY_DACL_INVALID")
+    if (type(observation) is not dict or set(observation) != {"owner", "dacl_present", "dacl_protected", "aces"}
+            or observation["owner"] != administrators_sid or observation["dacl_present"] is not True
+            or observation["dacl_protected"] is not True or type(observation["aces"]) is not list
+            or len(observation["aces"]) != 3):
+        raise WindowsAdmissionError("SIMULATED_REGISTRY_DACL_INVALID")
+    expected = {system_sid: 0xF003F, administrators_sid: 0xF003F, enrolled_sid: 0x20019}
+    seen: set[str] = set()
+    for ace in observation["aces"]:
+        if (type(ace) is not dict or set(ace) != {"type", "flags", "sid", "mask"}
+                or ace["type"] != "allow" or type(ace["flags"]) is not int or ace["flags"] != 0
+                or type(ace["sid"]) is not str or ace["sid"] not in expected or ace["sid"] in seen
+                or type(ace["mask"]) is not int or ace["mask"] != expected[ace["sid"]]):
+            raise WindowsAdmissionError("SIMULATED_REGISTRY_DACL_INVALID")
+        seen.add(ace["sid"])
+    if seen != set(expected):
+        raise WindowsAdmissionError("SIMULATED_REGISTRY_DACL_INVALID")
 
 
 def _observe_registry_marker() -> dict[str, tuple[str, str | int]]:

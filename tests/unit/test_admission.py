@@ -57,6 +57,74 @@ def test_canonical_bytes_are_frozen():
         canonical({"bad": float("nan")})
 
 
+def _simulated_registry_dacl():
+    return {"owner": "S-1-5-32-544", "dacl_present": True, "dacl_protected": True,
+            "aces": [
+                {"type": "allow", "flags": 0, "sid": "S-1-5-18", "mask": 0xF003F},
+                {"type": "allow", "flags": 0, "sid": "S-1-5-32-544", "mask": 0xF003F},
+                {"type": "allow", "flags": 0, "sid": "S-1-5-21-42", "mask": 0x20019},
+            ]}
+
+
+def test_simulated_registry_dacl_accepts_profile_without_os_access(monkeypatch):
+    def forbidden(*_args, **_kwargs):
+        raise AssertionError("simulated DACL validation accessed OS authority")
+    monkeypatch.setattr(windows, "_dll", forbidden)
+    monkeypatch.setattr(windows, "require_windows", forbidden)
+    monkeypatch.setattr(windows, "_observe_registry_marker", forbidden)
+    observation = _simulated_registry_dacl()
+    original = deepcopy(observation)
+    assert windows._validate_simulated_registry_dacl(observation, "S-1-5-21-42") is None
+    assert observation == original
+    observation["aces"].reverse()
+    reversed_observation = deepcopy(observation)
+    assert windows._validate_simulated_registry_dacl(observation, "S-1-5-21-42") is None
+    assert observation == reversed_observation
+
+
+@pytest.mark.parametrize("change", [
+    "missing_dacl", "null_dacl", "unprotected", "wrong_owner", "missing_ace", "duplicate_ace",
+    "everyone", "users", "inherited", "deny", "unsupported_type", "extra_write", "system_mask",
+    "admin_mask", "extra_field", "ace_extra_field", "missing_ace_field", "bad_flags_type", "bad_mask_type",
+    "missing_observation", "wrong_aces_type", "bad_sid", "system_alias", "admin_alias", "everyone_alias",
+    "users_alias", "authenticated_alias",
+])
+def test_simulated_registry_dacl_rejects_invalid_profile(change):
+    observation = _simulated_registry_dacl()
+    sid = "S-1-5-21-42"
+    if change == "missing_dacl": del observation["dacl_present"]
+    elif change == "null_dacl": observation["dacl_present"] = False
+    elif change == "unprotected": observation["dacl_protected"] = False
+    elif change == "wrong_owner": observation["owner"] = sid
+    elif change == "missing_ace": observation["aces"].pop()
+    elif change == "duplicate_ace": observation["aces"][2] = deepcopy(observation["aces"][0])
+    elif change == "everyone": observation["aces"][2]["sid"] = "S-1-1-0"
+    elif change == "users": observation["aces"][2]["sid"] = "S-1-5-32-545"
+    elif change == "inherited": observation["aces"][2]["flags"] = 0x10
+    elif change == "deny": observation["aces"][2]["type"] = "deny"
+    elif change == "unsupported_type": observation["aces"][2]["type"] = "object_allow"
+    elif change == "extra_write": observation["aces"][2]["mask"] = 0x2001F
+    elif change == "system_mask": observation["aces"][0]["mask"] = 0x20019
+    elif change == "admin_mask": observation["aces"][1]["mask"] = 0x20019
+    elif change == "extra_field": observation["unknown"] = 1
+    elif change == "ace_extra_field": observation["aces"][2]["unknown"] = 1
+    elif change == "missing_ace_field": del observation["aces"][2]["mask"]
+    elif change == "bad_flags_type": observation["aces"][2]["flags"] = False
+    elif change == "bad_mask_type": observation["aces"][2]["mask"] = True
+    elif change == "missing_observation": observation = None
+    elif change == "wrong_aces_type": observation["aces"] = tuple(observation["aces"])
+    elif change == "bad_sid": sid = "S-1-5-4294967296"
+    elif change == "system_alias": sid = "S-1-5-18"
+    elif change == "admin_alias": sid = "S-1-5-32-544"
+    elif change == "everyone_alias": sid = "S-1-1-0"
+    elif change == "users_alias": sid = "S-1-5-32-545"
+    elif change == "authenticated_alias": sid = "S-1-5-11"
+    if change in {"system_alias", "admin_alias", "everyone_alias", "users_alias", "authenticated_alias"}:
+        observation["aces"][2]["sid"] = sid
+    with pytest.raises(windows.WindowsAdmissionError, match="SIMULATED_REGISTRY_DACL_INVALID"):
+        windows._validate_simulated_registry_dacl(observation, sid)
+
+
 class _MockRegistry:
     """Registry test double: never delegates to Windows or opens real keys."""
     HKEY_LOCAL_MACHINE = object()

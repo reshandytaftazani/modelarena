@@ -1,5 +1,9 @@
 # Validation evidence
 
+## G3-1a.3 implementation prepared — 2026-11-11
+
+Prepared the private, unwired simulated registry DACL profile check and in-memory acceptance/rejection tests. No real registry, ACL, token or authority access; no effective-rights or production claim. The two owner-run suites are **NOT RUN**; independent Sol XHigh review remains pending. D25, G3-1a.1 and G3-1a.2 remain accepted; G3 frozen/BLOCKED; production PRODUCTION_UNQUALIFIED.
+
 ## G3-1a.2 acceptance — 2026-11-11
 
 Owner supplied independent Sol XHigh verdict **G3-1a.2 ACCEPT** at `5ce2bab93bac8eb834cc8442e82962f100281d4a` (`g3-1a2-pre-review`), all five criteria met with no findings. Full verdict: `C:/Users/Reshandy Taftazani A/Documents/ModelArena-Evidence/G3/sol-owner-supplied-g3-1a2-accept-20261111.txt`.
