@@ -20,6 +20,46 @@ def require_windows() -> None:
         raise WindowsAdmissionError("UNSUPPORTED_PLATFORM")
 
 
+def _observe_registry_marker() -> dict[str, tuple[str, str | int]]:
+    """Read marker observations only; this does not qualify an authority."""
+    require_windows()
+    import winreg
+
+    expected = {
+        "InstallationUuid": (winreg.REG_SZ, "REG_SZ", str),
+        "ManifestSha256": (winreg.REG_SZ, "REG_SZ", str),
+        "EnrolledSid": (winreg.REG_SZ, "REG_SZ", str),
+        "ProtocolVersion": (winreg.REG_DWORD, "REG_DWORD", int),
+        "RootVolume": (winreg.REG_QWORD, "REG_QWORD", int),
+        "RootFileId": (winreg.REG_SZ, "REG_SZ", str),
+        "ProvisioningStatus": (winreg.REG_SZ, "REG_SZ", str),
+    }
+    observations: dict[str, tuple[str, str | int]] = {}
+    try:
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\ModelArena\Admission\v1",
+                            0, winreg.KEY_READ | winreg.KEY_WOW64_64KEY) as key:
+            _, count, _ = winreg.QueryInfoKey(key)
+            if type(count) is not int or not 0 <= count <= len(expected) + 1:
+                raise WindowsAdmissionError("MARKER_INVALID")
+            for index in range(count):
+                name, value, kind = winreg.EnumValue(key, index)
+                if name == "":
+                    continue
+                if name not in expected or name in observations:
+                    raise WindowsAdmissionError("MARKER_INVALID")
+                expected_type, label, value_type = expected[name]
+                if type(kind) is not int or kind != expected_type or type(value) is not value_type:
+                    raise WindowsAdmissionError("MARKER_INVALID")
+                observations[name] = (label, value)
+            if set(observations) != set(expected):
+                raise WindowsAdmissionError("MARKER_INVALID")
+    except FileNotFoundError:
+        raise WindowsAdmissionError("MARKER_UNAVAILABLE") from None
+    except OSError:
+        raise WindowsAdmissionError("MARKER_READ") from None
+    return observations
+
+
 def _dll(name: str):
     require_windows()
     return c.WinDLL(name, use_last_error=True)

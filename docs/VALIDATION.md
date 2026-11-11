@@ -1,5 +1,9 @@
 # Validation evidence
 
+## G3-1a.2 implementation prepared — 2026-11-11
+
+Prepared a private, unwired fixed-path read-only 64-bit registry-marker observation adapter and mocked registry tests. No real registry/ProgramData access or production qualification is claimed. The two authorized owner-run suites are **NOT RUN**; independent Sol XHigh review remains pending. D25 and G3-1a.1 accepted; G3 frozen/BLOCKED; production PRODUCTION_UNQUALIFIED.
+
 ## G3-1a.1 acceptance — 2026-11-11
 
 Owner supplied independent Sol XHigh verdict **G3-1a.1 ACCEPT** at `e7495629b935f0d953dea9c0d4c0b9838babe941` (`g3-1a1-fix1-pre-review`), meeting the original eight and fix1's four criteria. Full verdict: `C:/Users/Reshandy Taftazani A/Documents/ModelArena-Evidence/G3/sol-owner-supplied-g3-1a1-accept-20261111.txt`.

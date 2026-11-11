@@ -9,6 +9,7 @@ import sqlite3
 import sys
 import struct
 from copy import deepcopy
+from types import SimpleNamespace
 
 import pytest
 
@@ -54,6 +55,127 @@ def test_canonical_bytes_are_frozen():
     assert canonical({"z": 1, "a": "test"}) == b'{"a":"test","z":1}'
     with pytest.raises(ValueError):
         canonical({"bad": float("nan")})
+
+
+class _MockRegistry:
+    """Registry test double: never delegates to Windows or opens real keys."""
+    HKEY_LOCAL_MACHINE = object()
+    KEY_READ = 0x20019
+    KEY_WOW64_64KEY = 0x100
+    REG_SZ = 1
+    REG_DWORD = 4
+    REG_QWORD = 11
+
+    def __init__(self):
+        self.calls = []
+        self.failure = None
+        self.values = [
+            ("InstallationUuid", "id", self.REG_SZ),
+            ("ManifestSha256", "hash", self.REG_SZ),
+            ("EnrolledSid", "sid", self.REG_SZ),
+            ("ProtocolVersion", 1, self.REG_DWORD),
+            ("RootVolume", 7, self.REG_QWORD),
+            ("RootFileId", "file", self.REG_SZ),
+            ("ProvisioningStatus", "READY", self.REG_SZ),
+        ]
+
+    def OpenKey(self, hive, path, reserved, access):
+        self.calls.append(("open", hive, path, reserved, access))
+        if self.failure == "missing_key":
+            raise FileNotFoundError()
+        if self.failure == "access":
+            raise PermissionError()
+        return self
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        self.calls.append(("close",))
+
+    def QueryInfoKey(self, key):
+        self.calls.append(("info", key))
+        if self.failure == "info":
+            raise OSError("simulated registry error")
+        return (0, len(self.values), 0)
+
+    def EnumValue(self, key, index):
+        self.calls.append(("enum", key, index))
+        if self.failure == "enum" and index == 2:
+            raise OSError("simulated registry error")
+        return self.values[index]
+
+
+@pytest.fixture
+def mocked_registry(monkeypatch):
+    registry = _MockRegistry()
+    monkeypatch.setitem(sys.modules, "winreg", registry)
+    monkeypatch.setattr(windows, "require_windows", lambda: None)
+    return registry
+
+
+def test_registry_marker_observation_is_fixed_read_only_and_closes(mocked_registry):
+    mocked_registry.values.append(("", b"ignored", 3))
+    result = windows._observe_registry_marker()
+    assert result == {
+        "InstallationUuid": ("REG_SZ", "id"), "ManifestSha256": ("REG_SZ", "hash"),
+        "EnrolledSid": ("REG_SZ", "sid"), "ProtocolVersion": ("REG_DWORD", 1),
+        "RootVolume": ("REG_QWORD", 7), "RootFileId": ("REG_SZ", "file"),
+        "ProvisioningStatus": ("REG_SZ", "READY"),
+    }
+    assert mocked_registry.calls[0] == ("open", mocked_registry.HKEY_LOCAL_MACHINE,
+        r"SOFTWARE\ModelArena\Admission\v1", 0, mocked_registry.KEY_READ | mocked_registry.KEY_WOW64_64KEY)
+    assert mocked_registry.calls[-1] == ("close",)
+    assert [call[0] for call in mocked_registry.calls] == ["open", "info"] + ["enum"] * 8 + ["close"]
+    with pytest.raises(TypeError):
+        windows._observe_registry_marker("alternate")
+
+
+@pytest.mark.parametrize("failure", ["missing_key", "access", "info", "enum", "missing_value", "extra",
+                                      "wrong_type", "wrong_value_type", "duplicate"])
+def test_registry_marker_fails_closed_on_mocked_errors(mocked_registry, failure):
+    if failure in {"missing_key", "access", "info", "enum"}:
+        mocked_registry.failure = failure
+    elif failure == "missing_value":
+        mocked_registry.values.pop()
+    elif failure == "extra":
+        mocked_registry.values.append(("Unexpected", "x", mocked_registry.REG_SZ))
+    elif failure == "wrong_type":
+        mocked_registry.values[0] = ("InstallationUuid", "id", mocked_registry.REG_DWORD)
+    elif failure == "wrong_value_type":
+        mocked_registry.values[3] = ("ProtocolVersion", True, mocked_registry.REG_DWORD)
+    else:
+        mocked_registry.values[-1] = mocked_registry.values[0]
+    with pytest.raises(windows.WindowsAdmissionError, match="MARKER_"):
+        windows._observe_registry_marker()
+    assert all(call[0] in {"open", "info", "enum", "close"} for call in mocked_registry.calls)
+    assert (mocked_registry.calls[-1] == ("close",)) == (failure not in {"missing_key", "access"})
+
+
+def test_registry_marker_unsupported_platform_does_not_open(monkeypatch):
+    registry = _MockRegistry()
+    monkeypatch.setitem(sys.modules, "winreg", registry)
+    monkeypatch.setattr(windows, "os", SimpleNamespace(name="posix"))
+    with pytest.raises(windows.WindowsAdmissionError, match="UNSUPPORTED_PLATFORM"):
+        windows._observe_registry_marker()
+    assert registry.calls == []
+
+
+def test_windows_adapter_module_does_not_import_registry_on_load(monkeypatch):
+    import builtins
+    import runpy
+    original_import = builtins.__import__
+    registry_imports = []
+
+    def track_import(name, *args, **kwargs):
+        if name == "winreg":
+            registry_imports.append(name)
+            raise AssertionError("registry imported while loading adapter module")
+        return original_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "__import__", track_import)
+    runpy.run_path(str(Path(windows.__file__)))
+    assert registry_imports == []
 
 
 def _simulated_initial_observations():
