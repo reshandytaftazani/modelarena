@@ -585,9 +585,10 @@ def test_precommit_failure_preserves_pending_intent_and_attempts_wal_restoration
         assert client.request('DELETE', f'/api/v1/datasets/{dataset_id}', json={'acknowledge': True}).status_code == 200
 
 
-def test_sample_bearing_default_temporary_and_controlled_reports_are_removed(tmp_path):
+def test_sample_bearing_default_temporary_and_controlled_reports_are_removed(tmp_path, monkeypatch):
     import hashlib
     import json
+    from pathlib import Path
     import zipfile
     from uuid import uuid4
     repo = JobRepository(tmp_path / 'metadata.sqlite3')
@@ -627,6 +628,27 @@ def test_sample_bearing_default_temporary_and_controlled_reports_are_removed(tmp
         for path in (final, staging):
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(sample)
+        metrics = extracted / 'metrics.json'
+        original_open = Path.open
+        blocked = []
+
+        def deny_metrics(path, *args, **kwargs):
+            if path == metrics and args and args[0] == 'rb':
+                blocked.append(path)
+                raise PermissionError('fixture report member read failure')
+            return original_open(path, *args, **kwargs)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(Path, 'open', deny_metrics)
+            pending = client.request('DELETE', f'/api/v1/datasets/{dataset_id}', json={'acknowledge': True})
+        assert blocked == [metrics]
+        assert pending.status_code == 202 and pending.json()['state'] == 'deletion_pending'
+        assert (extracted / 'manifest.json').read_bytes() == manifest
+        assert metrics.read_bytes() == sample
+        assert unrelated.read_text(encoding='utf-8') == 'keep'
+        with repo._connection() as db:
+            assert db.execute('SELECT 1 FROM deletion_intents WHERE dataset_id=?', (dataset_id,)).fetchone()
+            assert db.execute('SELECT 1 FROM datasets WHERE dataset_id=?', (dataset_id,)).fetchone()
         response = client.request('DELETE', f'/api/v1/datasets/{dataset_id}', json={'acknowledge': True})
         assert response.status_code == 200 and response.json()['state'] == 'deleted'
         assert all(not path.exists() for path in paths + [final, staging])

@@ -1,5 +1,9 @@
 # Validation evidence
 
+## D25b fix2 — 2026-11-11
+
+Sol's review identified F1: an error reading an attributed extracted report member could be ignored while its manifest was removed. Fix2 prepares propagation of post-attribution inspection errors and extends the existing sample-bearing report test to require pending with the manifest/member preserved, followed by successful retry. No test, build, worker, purge or maintenance was run in this session; verification and independent F1 re-review remain pending. Sol verified 117 passing owner-run tests across the original and fix1 collections, plus the frontend build; prior failure history remains below. D25a remains accepted; D25b unaccepted; G3 frozen/BLOCKED; production PRODUCTION_UNQUALIFIED.
+
 ## D25b fix1 — 2026-11-11
 
 Owner-run evidence: `C:/Users/Reshandy Taftazani A/Documents/ModelArena-Evidence/D25b/runs/20261111-142955-8f1d2b`. Retention 41 passed (including Windows locked-file), finalization 33 passed, API 18 passed; reports 14 passed and `test_deletion_pending_conflict` failed with `NotFoundError` after deletion completed. The collector reports operational evidence valid. Holdout gate and frontend build did not run. Fix1 prepares an early cleanup failure and explicit pending assertion while retaining the required report conflict assertion; verification remains owner-run and was not run in this session. D25b remains unaccepted; G3 frozen/BLOCKED; production PRODUCTION_UNQUALIFIED.

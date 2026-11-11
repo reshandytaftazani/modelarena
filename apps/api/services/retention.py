@@ -166,24 +166,25 @@ def _discover_report_files(home: Path, inventory: dict) -> list[str]:
                           and not (root_path / name).is_symlink() and not os.path.isjunction(root_path / name)]
         if 'manifest.json' in files:
             manifest_path = root_path / 'manifest.json'
+            manifest = None
             try:
                 if _path_present(manifest_path):
                     with manifest_path.open('rb') as stream:
                         raw = stream.read(1024 * 1024 + 1)
                     manifest = manifest_for(raw) if len(raw) <= 1024 * 1024 else None
-                    if manifest is not None:
-                        found.add(str(manifest_path.absolute()))
-                        for name, digest in manifest.get('artifact_sha256', {}).items():
-                            if name not in ('report.html', 'metrics.json', 'curves.json'):
-                                continue
-                            member = root_path / name
-                            if _path_present(member):
-                                with member.open('rb') as stream:
-                                    actual = hashlib.file_digest(stream, 'sha256').hexdigest()
-                                if actual == digest:
-                                    found.add(str(member.absolute()))
             except OSError:
                 pass
+            if manifest is not None:
+                found.add(str(manifest_path.absolute()))
+                for name, digest in manifest.get('artifact_sha256', {}).items():
+                    if name not in ('report.html', 'metrics.json', 'curves.json'):
+                        continue
+                    member = root_path / name
+                    if _path_present(member):
+                        with member.open('rb') as stream:
+                            actual = hashlib.file_digest(stream, 'sha256').hexdigest()
+                        if actual == digest:
+                            found.add(str(member.absolute()))
         for name in files:
             path = root_path / name
             if name in ('metadata.sqlite3', 'mlflow.sqlite3') or name.endswith(('-wal', '-shm', '-journal')):
