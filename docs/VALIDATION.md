@@ -1,5 +1,11 @@
 # Validation evidence
 
+## G3-1a.3 acceptance — 2026-11-11
+
+Owner supplied independent Sol XHigh verdict **G3-1a.3 ACCEPT** at `6d7b187d26cb6c99d8085f43aab3e2162bb1e7bb` (`g3-1a3-pre-review`), all five criteria met with no findings. Full verdict: `C:/Users/Reshandy Taftazani A/Documents/ModelArena-Evidence/G3/sol-owner-supplied-g3-1a3-accept-20261111.txt`.
+
+Owner evidence: `C:/Users/Reshandy Taftazani A/Documents/ModelArena-Evidence/G3/runs/20261111-183433-816907`; two sequential invocations passed 128/102, total 230, zero failures/errors/skips, including all 73 named cases. Sol verified 19 indexed hashes, minimum sampled RAM 6,852,046,848 bytes, matching fourteen-file home inventories and clear saved process/listener snapshots. Records provide sampled/boundary assurance; TEMP fixture data is outside hash coverage. Acceptance covers the supplied simulated DACL profile only; descriptor acquisition/parsing, effective rights/group membership, provisioning, filesystem ACLs, SQLite sidecars and full G3-1a qualification remain outside scope. Earlier prepared status below is historical. No tests or runtime operations were run in this documentation session. D25, G3-1a.1 and G3-1a.2 accepted; G3 frozen/BLOCKED; production PRODUCTION_UNQUALIFIED.
+
 ## G3-1a.3 implementation prepared — 2026-11-11
 
 Prepared the private, unwired simulated registry DACL profile check and in-memory acceptance/rejection tests. No real registry, ACL, token or authority access; no effective-rights or production claim. The two owner-run suites are **NOT RUN**; independent Sol XHigh review remains pending. D25, G3-1a.1 and G3-1a.2 remain accepted; G3 frozen/BLOCKED; production PRODUCTION_UNQUALIFIED.
