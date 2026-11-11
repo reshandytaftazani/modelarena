@@ -165,7 +165,8 @@ class ExecutionContext:
 
     def _open_metadata(self):
         from apps.api.database.repository import JobRepository
-        from apps.api.database.schema import COORDINATED_SQL, SCHEMA_SQL, COLLECTOR_ADMISSION_SQL
+        from apps.api.database.schema import (COORDINATED_SQL, SCHEMA_SQL, COLLECTOR_ADMISSION_SQL,
+                                              REPORT_REFERENCES_SQL)
         with self._paths() as path:
             with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as db:
                 if db.execute("PRAGMA user_version").fetchone()[0] != 8:
@@ -173,6 +174,11 @@ class ExecutionContext:
                 # Compare the exact additional DDL with an independent in-memory layout.
                 with closing(sqlite3.connect(":memory:")) as expected:
                     expected.executescript(SCHEMA_SQL + COLLECTOR_ADMISSION_SQL + COORDINATED_SQL)
+                    for name, kind in (("inventory_json", "TEXT"), ("cleanup_owner", "TEXT"),
+                                       ("cleanup_pid", "INTEGER"), ("cleanup_created", "REAL")):
+                        expected.execute(f"ALTER TABLE deletion_intents ADD COLUMN {name} {kind}")
+                    expected.execute(REPORT_REFERENCES_SQL)
+                    expected.execute("CREATE UNIQUE INDEX IF NOT EXISTS one_cleanup_owner ON deletion_intents((1)) WHERE cleanup_owner IS NOT NULL")
                     query = "SELECT type,name,sql FROM sqlite_master WHERE sql IS NOT NULL ORDER BY type,name"
                     if db.execute(query).fetchall() != expected.execute(query).fetchall():
                         raise Blocked("LOCAL_SCHEMA_REQUIRED")

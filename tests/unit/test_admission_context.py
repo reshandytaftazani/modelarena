@@ -65,6 +65,57 @@ def test_fresh_creation_never_overwrites_or_migrates(tmp_path):
     assert path.read_bytes() == b"retained fixture evidence"
 
 
+def test_fresh_coordinated_metadata_contains_d25b_layout(tmp_path):
+    from apps.api.workers.admission_context import ExecutionContext
+    ctx = context(tmp_path)
+    reopened = ExecutionContext(ctx.gate, "home-0")
+    with reopened.repository._connection() as db:
+        assert db.execute("PRAGMA user_version").fetchone()[0] == 8
+        assert [tuple(row) for row in db.execute("SELECT * FROM admission_installation")] == [(1, ctx.installation, "home-0")]
+        columns = {row[1]: row[2] for row in db.execute("PRAGMA table_info(deletion_intents)")}
+        assert {key: columns[key] for key in ("inventory_json", "cleanup_owner", "cleanup_pid", "cleanup_created")} == {
+            "inventory_json": "TEXT", "cleanup_owner": "TEXT", "cleanup_pid": "INTEGER", "cleanup_created": "REAL"}
+        assert db.execute("SELECT count(*) FROM sqlite_master WHERE type='table' AND name='report_references'").fetchone()[0] == 1
+        assert db.execute("SELECT count(*) FROM sqlite_master WHERE type='index' AND name='one_cleanup_owner'").fetchone()[0] == 1
+
+
+@pytest.mark.parametrize("mutation", [
+    "missing_report", "altered_d25b_column", "missing_cleanup_index", "altered_cleanup_index",
+    "extra_table", "extra_column", "extra_index", "extra_trigger", "altered_trigger",
+])
+def test_exact_schema_rejects_d25b_and_unrelated_mutations(tmp_path, mutation):
+    from apps.api.workers.admission_context import ExecutionContext
+    ctx = context(tmp_path)
+    statements = {
+        "missing_report": ["DROP TABLE report_references"],
+        "altered_d25b_column": ["ALTER TABLE deletion_intents RENAME COLUMN inventory_json TO inventory_altered"],
+        "missing_cleanup_index": ["DROP INDEX one_cleanup_owner"],
+        "altered_cleanup_index": ["DROP INDEX one_cleanup_owner", "CREATE INDEX one_cleanup_owner ON deletion_intents(cleanup_owner)"],
+        "extra_table": ["CREATE TABLE unexpected(value TEXT)"],
+        "extra_column": ["ALTER TABLE deletion_intents ADD COLUMN unexpected TEXT"],
+        "extra_index": ["CREATE INDEX unexpected_index ON deletion_intents(created_at)"],
+        "extra_trigger": ["CREATE TRIGGER unexpected_trigger AFTER INSERT ON deletion_intents BEGIN SELECT 1; END"],
+        "altered_trigger": ["DROP TRIGGER datasets_immutable", "CREATE TRIGGER datasets_immutable BEFORE UPDATE ON datasets BEGIN SELECT 1; END"],
+    }
+    with ctx.repository._connection() as db:
+        for statement in statements[mutation]:
+            db.execute(statement)
+        db.commit()
+    with pytest.raises(Blocked, match="LOCAL_SCHEMA_REQUIRED"):
+        ExecutionContext(ctx.gate, "home-0")
+
+
+def test_exact_schema_still_checks_foreign_keys(tmp_path):
+    from apps.api.workers.admission_context import ExecutionContext
+    ctx = context(tmp_path)
+    with ctx.repository._connection() as db:
+        db.execute("PRAGMA foreign_keys=OFF")
+        db.execute("INSERT INTO report_references VALUES (?, ?, ?, ?)", ("ref", "missing", 1, 1.0))
+        db.commit()
+    with pytest.raises(Blocked, match="LOCAL_CONSTRAINTS"):
+        ExecutionContext(ctx.gate, "home-0")
+
+
 @pytest.mark.parametrize("change", ["version", "layout", "installation", "path"])
 def test_local_evidence_loss_or_alias_refuses(tmp_path, change):
     from apps.api.workers.admission_context import ExecutionContext

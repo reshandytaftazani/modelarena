@@ -1,8 +1,12 @@
 # Validation evidence
 
+## G3-1a.1 fix1 prepared — 2026-11-11
+
+Owner approved the D25b fresh-base-layout clarification and separate four-file correction. Expected in-memory DDL now includes the four deletion-intent columns, report references and cleanup-owner index; strict exact comparison remains. Focused rejection tests are prepared, not run. Owner evidence at `53a9bc0`: 88 passed, 102 passed, then 114 failed / 4 passed at `LOCAL_SCHEMA_REQUIRED`; suites 4–5 did not start. Original logs and JUnit remain at `C:/Users/Reshandy Taftazani A/Documents/ModelArena-Evidence/G3/runs/20261111-172234-5e81ba`; the earlier collector path error is preserved at sibling `20261111-170921-3cd12e`. All five corrected-candidate owner-run checks and independent review are pending. D25 accepted; G3 frozen/BLOCKED; production PRODUCTION_UNQUALIFIED.
+
 ## G3-1a.1 implementation prepared — 2026-11-11
 
-Owner approved the independently reviewed initial-genesis clarification and fixture-only four-file scope. Prepared an additive simulated-observation validator and unit tests; no production authority, fixture-format conversion or production wiring. All five owner-run verification invocations, including the real-worker/training fixture suite, are **NOT RUN**; independent implementation acceptance remains pending. D25 accepted; G3 frozen/BLOCKED; production PRODUCTION_UNQUALIFIED.
+Historical preparation entry: Owner approved the independently reviewed initial-genesis clarification and fixture-only four-file scope. Prepared an additive simulated-observation validator and unit tests; no production authority, fixture-format conversion or production wiring. At that preparation session all five owner-run verification invocations were **NOT RUN**; later results are recorded above. D25 accepted; G3 frozen/BLOCKED; production PRODUCTION_UNQUALIFIED.
 
 ## G3 full-path decision — 2026-11-11
 
