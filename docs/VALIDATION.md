@@ -1,5 +1,11 @@
 # Validation evidence
 
+## G3-1a.2 acceptance — 2026-11-11
+
+Owner supplied independent Sol XHigh verdict **G3-1a.2 ACCEPT** at `5ce2bab93bac8eb834cc8442e82962f100281d4a` (`g3-1a2-pre-review`), all five criteria met with no findings. Full verdict: `C:/Users/Reshandy Taftazani A/Documents/ModelArena-Evidence/G3/sol-owner-supplied-g3-1a2-accept-20261111.txt`.
+
+Owner evidence: `C:/Users/Reshandy Taftazani A/Documents/ModelArena-Evidence/G3/runs/20261111-181350-074bb4`; two sequential invocations passed 100/102, total 202, zero failures/errors/skips, including all 45 named cases. Sol verified 19 indexed hashes, minimum sampled RAM 7,912,656,896 bytes, matching fourteen-file home inventories and clear saved process/listener snapshots. Records provide sampled/boundary assurance; TEMP fixture data is outside hash coverage. Acceptance covers the mocked, private, unwired adapter only; real HKLM/ACL behavior, full G3-1a regressions and production qualification remain unproved. Earlier prepared status below is historical; earlier five-invocation evidence remains tied to `e7495629`. No tests or runtime operations were run in this documentation session. D25 and G3-1a.1 accepted; G3 frozen/BLOCKED; production PRODUCTION_UNQUALIFIED.
+
 ## G3-1a.2 implementation prepared — 2026-11-11
 
 Prepared a private, unwired fixed-path read-only 64-bit registry-marker observation adapter and mocked registry tests. No real registry/ProgramData access or production qualification is claimed. The two authorized owner-run suites are **NOT RUN**; independent Sol XHigh review remains pending. D25 and G3-1a.1 accepted; G3 frozen/BLOCKED; production PRODUCTION_UNQUALIFIED.
