@@ -1,5 +1,9 @@
 # Validation evidence
 
+## D25b fix1 — 2026-11-11
+
+Owner-run evidence: `C:/Users/Reshandy Taftazani A/Documents/ModelArena-Evidence/D25b/runs/20261111-142955-8f1d2b`. Retention 41 passed (including Windows locked-file), finalization 33 passed, API 18 passed; reports 14 passed and `test_deletion_pending_conflict` failed with `NotFoundError` after deletion completed. The collector reports operational evidence valid. Holdout gate and frontend build did not run. Fix1 prepares an early cleanup failure and explicit pending assertion while retaining the required report conflict assertion; verification remains owner-run and was not run in this session. D25b remains unaccepted; G3 frozen/BLOCKED; production PRODUCTION_UNQUALIFIED.
+
 ## D25b authorization — 2026-11-11
 
 Owner approved the reviewed protocol and four decisions, the original 13-file scope, and a 12–20 focused-hour implementation allowance. On 2026-11-11 the owner additionally approved `workflow.py` and `jobs.py` and an optional internal expected-dataset-ID check to fence stale API preparation while preserving direct preparation. Schema 8, targeted cleanup and focused test code are prepared; tests, builds, workers, training, purge and database maintenance were not run. Verification remains owner-run. D25b is not accepted; G3 remains frozen/BLOCKED and production PRODUCTION_UNQUALIFIED.

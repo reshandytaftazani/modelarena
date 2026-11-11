@@ -435,7 +435,9 @@ def test_corrupted_final_bundle_rejected(tmp_path):
         build_report(repo, prepared.experiment_id)
 
 
-def test_deletion_pending_conflict(tmp_path):
+def test_deletion_pending_conflict(tmp_path, monkeypatch):
+    from apps.api.services import retention
+
     repo, prepared, run, _ = prepared_fixture(tmp_path, TaskType.BINARY_CLASSIFICATION)
     _create_cv_attempt(repo, prepared, run, candidate_family="dummy")
 
@@ -444,7 +446,8 @@ def test_deletion_pending_conflict(tmp_path):
             "SELECT c.dataset_id FROM experiments e JOIN configurations c ON c.configuration_id=e.configuration_id WHERE e.experiment_id=?",
             (prepared.experiment_id,),
         ).fetchone()["dataset_id"]
-    request_deletion(repo, ds_id)
+    monkeypatch.setattr(retention, '_remove_file', lambda _: (_ for _ in ()).throw(PermissionError()))
+    assert request_deletion(repo, ds_id)['state'] == 'deletion_pending'
 
     with pytest.raises(ConflictError, match="Dataset deletion is pending"):
         build_report(repo, prepared.experiment_id)
