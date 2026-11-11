@@ -8,6 +8,7 @@ import shutil
 import sqlite3
 import sys
 import struct
+from copy import deepcopy
 
 import pytest
 
@@ -53,6 +54,115 @@ def test_canonical_bytes_are_frozen():
     assert canonical({"z": 1, "a": "test"}) == b'{"a":"test","z":1}'
     with pytest.raises(ValueError):
         canonical({"bad": float("nan")})
+
+
+def _simulated_initial_observations():
+    """Build independent expected bytes; no registry, filesystem or production state."""
+    encode = lambda obj: json.dumps(obj, sort_keys=True, separators=(",", ":"),
+                                    ensure_ascii=False, allow_nan=False).encode("utf-8")
+    sha = lambda data: hashlib.sha256(data).hexdigest()
+    identity = {"volume": 7, "file_id": "ab" * 16}
+    manifest = {
+        "format": 1, "installation_uuid": "12345678-1234-1234-1234-123456789abc",
+        "enrolled_sid": "S-1-5-21-42", "protocol_min": 1, "protocol_max": 1, "host_layout": 2,
+        "mutex_name": "Global\\ModelArena.Admission.Transition.v1", "root_identity": identity,
+        "state_identity": identity, "witness_identity": identity, "database_identity": identity,
+        "provisioned_utc": "2026-11-11T10:00:00.000000Z", "manifest_digest_algorithm": "sha256",
+        "genesis_seed": "12" * 32, "genesis_txid": "34" * 32,
+        "genesis_utc": "2026-11-11T10:00:01.000000Z",
+    }
+    raw = encode(manifest)
+    marker = {"InstallationUuid": ("REG_SZ", manifest["installation_uuid"]),
+              "ManifestSha256": ("REG_SZ", sha(raw)), "EnrolledSid": ("REG_SZ", manifest["enrolled_sid"]),
+              "ProtocolVersion": ("REG_DWORD", 1), "RootVolume": ("REG_QWORD", 7),
+              "RootFileId": ("REG_SZ", "ab" * 16), "ProvisioningStatus": ("REG_SZ", "READY")}
+    state = {"authority": {"schema": 2, "protocol": 1, "installation": manifest["installation_uuid"],
+                           "manifest_hash": sha(raw), "sid": manifest["enrolled_sid"], "seq": 0,
+                           "txid": manifest["genesis_txid"], "generation": 0},
+             "slot": {"phase": "IDLE", "owner_hash": None, "reservation": None, "generation": 0,
+                      "role": None, "parent": None, "boot": None, "interval": None, "home": None,
+                      "local": None, "ordinal": 0, "reason": None},
+             "homes": [], "children": [], "operations": []}
+    state_hash = sha(encode(state))
+    event = {"seq": 0, "txid": manifest["genesis_txid"], "previous": None, "payload": state_hash,
+             "kind": "GENESIS", "utc": manifest["genesis_utc"], "reservation": None, "reason": None}
+    predecessor = sha(bytes.fromhex(manifest["genesis_seed"]))
+    def frame(record, previous):
+        body = {"previous": previous, "record": record}
+        head = sha(encode(body))
+        payload = encode({"body": body, "hash": head})
+        return struct.pack(">I", len(payload)) + payload, head
+    prepare, prepare_head = frame({"kind": "PREPARE", "seq": 0, "txid": manifest["genesis_txid"],
+                                   "state_hash": state_hash, "event_hash": sha(encode(event))}, predecessor)
+    commit, commit_head = frame({"kind": "COMMIT", "seq": 0, "txid": manifest["genesis_txid"],
+                                 "prepare": prepare_head}, prepare_head)
+    identities = {k: dict(identity) for k in ("root_identity", "state_identity", "witness_identity", "database_identity")}
+    return [raw, marker, identities, 2, state, event, state_hash, prepare + commit, commit_head]
+
+
+def test_simulated_initial_genesis_independent_bytes_and_hashes():
+    observations = _simulated_initial_observations()
+    raw, _, _, _, state, event, state_hash, witness, head = observations
+    assert raw.startswith(b'{"database_identity":{"file_id":"abab')
+    assert raw.endswith(b'"volume":7}}')
+    assert canonical(json.loads(raw)) == raw
+    assert digest(state) == state_hash
+    assert event["payload"] == state_hash
+    predecessor = hashlib.sha256(bytes.fromhex("12" * 32)).hexdigest()
+    prepare, _, commit, computed_head = admission._records(state, predecessor, event)
+    assert prepare + commit == witness
+    assert computed_head == head
+    assert head == hashlib.sha256(canonical(json.loads(commit[4:])["body"])).hexdigest()
+    admission._validate_simulated_initial_genesis(*observations)
+
+
+@pytest.mark.parametrize("change", [
+    "missing_marker", "marker_extra", "marker_type", "marker_bool", "provisioning", "digest", "sid",
+    "identity", "db_version", "state_schema", "state_protocol", "state_hash", "event", "torn",
+    "reordered", "head", "missing_state", "missing_event", "duplicate", "noncanonical",
+    "format", "protocol", "layout", "extra", "missing_field", "bad_sid", "seed", "txid", "timestamp", "installation", "fixture",
+])
+def test_simulated_initial_genesis_rejects_bad_observations(change):
+    observations = deepcopy(_simulated_initial_observations())
+    raw, marker, identities, _, state, event, _, witness, _ = observations
+    if change == "missing_marker": observations[1] = None
+    elif change == "marker_extra": marker["Unexpected"] = ("REG_SZ", "x")
+    elif change == "marker_type": marker["ProtocolVersion"] = ("REG_SZ", 1)
+    elif change == "marker_bool": marker["ProtocolVersion"] = ("REG_DWORD", True)
+    elif change == "provisioning": marker["ProvisioningStatus"] = ("REG_SZ", "PROVISIONING")
+    elif change == "digest": marker["ManifestSha256"] = ("REG_SZ", "0" * 64)
+    elif change == "sid": marker["EnrolledSid"] = ("REG_SZ", "S-1-5-21-43")
+    elif change == "identity": identities["database_identity"]["volume"] = 8
+    elif change == "db_version": observations[3] = 1
+    elif change == "state_schema": state["authority"]["schema"] = 1
+    elif change == "state_protocol": state["authority"]["protocol"] = 2
+    elif change == "state_hash": observations[6] = "0" * 64
+    elif change == "event": event["utc"] = "2026-11-11T10:00:02.000000Z"
+    elif change == "torn": observations[7] = witness[:-1]
+    elif change == "reordered": observations[7] = witness[4:] + witness[:4]
+    elif change == "head": observations[8] = "0" * 64
+    elif change == "missing_state": observations[4] = None
+    elif change == "missing_event": observations[5] = None
+    elif change == "duplicate": observations[0] = b'{"format":1,' + raw[1:]
+    elif change == "noncanonical": observations[0] = raw + b" "
+    else:
+        manifest = json.loads(raw)
+        if change == "format": manifest["format"] = 2
+        elif change == "protocol": manifest["protocol_min"] = 2
+        elif change == "layout": manifest["host_layout"] = 1
+        elif change == "extra": manifest["unexpected"] = 1
+        elif change == "missing_field": del manifest["genesis_seed"]
+        elif change == "bad_sid": manifest["enrolled_sid"] = "S-1-5-4294967296"
+        elif change == "seed": manifest["genesis_seed"] = "56" * 32
+        elif change == "txid": manifest["genesis_txid"] = "78" * 32
+        elif change == "timestamp": manifest["genesis_utc"] = "2026-11-11T10:00:03.000000Z"
+        elif change == "installation": manifest["installation_uuid"] = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
+        elif change == "fixture": manifest = {"format": 2, "test": True, "seed": "12" * 32}
+        observations[0] = json.dumps(manifest, sort_keys=True, separators=(",", ":")).encode()
+        marker["ManifestSha256"] = ("REG_SZ", hashlib.sha256(observations[0]).hexdigest())
+        if change == "installation": marker["InstallationUuid"] = ("REG_SZ", manifest["installation_uuid"])
+    with pytest.raises(Blocked, match="SIMULATED_INITIAL_GENESIS_INVALID"):
+        admission._validate_simulated_initial_genesis(*observations)
 
 
 @pytest.mark.parametrize("point,expected", [

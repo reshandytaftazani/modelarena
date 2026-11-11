@@ -1,5 +1,13 @@
 # Validation evidence
 
+## G3-1a.1 implementation prepared — 2026-11-11
+
+Owner approved the independently reviewed initial-genesis clarification and fixture-only four-file scope. Prepared an additive simulated-observation validator and unit tests; no production authority, fixture-format conversion or production wiring. All five owner-run verification invocations, including the real-worker/training fixture suite, are **NOT RUN**; independent implementation acceptance remains pending. D25 accepted; G3 frozen/BLOCKED; production PRODUCTION_UNQUALIFIED.
+
+## G3 full-path decision — 2026-11-11
+
+Owner selected the existing full G3 path and authorized only first-package scoping, following the full/light comparison. The unmeasured 36–73-hour program estimate is not an approved implementation allowance. Exact scope, acceptance, owner-run commands, effort and permissions must be proposed before implementation. No tests, builds, workers, provisioning, recovery, lock disposition, Restart, benchmarks or holdout access occurred in this decision-record session. D25 remains accepted at `day25-accepted`; G3 frozen/BLOCKED; resource policy unchanged; production PRODUCTION_UNQUALIFIED.
+
 ## D25b acceptance — 2026-11-11
 
 Owner supplied independent Sol XHigh verdict **D25b ACCEPT** on `fc271d56b7e52f98d6b54c9c5cb650db2a82609f` (`d25b-fix2-pre-review`): F1 closed; prior full acceptance audit stands. Verdict preserved at `C:/Users/Reshandy Taftazani A/Documents/ModelArena-Evidence/D25b/sol-owner-supplied-d25b-accept-20261111.txt`.

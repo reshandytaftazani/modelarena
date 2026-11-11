@@ -14,6 +14,7 @@ import hmac
 import json
 import logging
 import os
+import re
 from pathlib import Path
 import secrets
 import shutil
@@ -616,6 +617,96 @@ def _event(state: dict, previous: str | None, kind: str) -> dict:
             "previous": previous, "payload": digest(state), "kind": kind,
             "utc": datetime.now(timezone.utc).isoformat(),
             "reservation": state["slot"]["reservation"], "reason": state["slot"]["reason"]}
+
+
+def _validate_simulated_initial_genesis(
+    manifest_bytes: bytes, marker: dict, identities: dict, user_version: int,
+    state: dict, event: dict, state_hash: str, witness: bytes, witness_head: str,
+) -> None:
+    """Validate supplied initial observations only; never open or create authority state."""
+    def reject_duplicates(pairs):
+        result = {}
+        for key, value in pairs:
+            if key in result:
+                raise ValueError("duplicate key")
+            result[key] = value
+        return result
+
+    try:
+        if type(manifest_bytes) is not bytes:
+            raise ValueError("manifest bytes")
+        manifest = json.loads(manifest_bytes, object_pairs_hook=reject_duplicates)
+        fields = {"format", "installation_uuid", "enrolled_sid", "protocol_min", "protocol_max",
+                  "host_layout", "mutex_name", "root_identity", "state_identity", "witness_identity",
+                  "database_identity", "provisioned_utc", "manifest_digest_algorithm", "genesis_seed",
+                  "genesis_txid", "genesis_utc"}
+        if type(manifest) is not dict or set(manifest) != fields or canonical(manifest) != manifest_bytes:
+            raise ValueError("manifest")
+        if any(type(manifest[k]) is not int or manifest[k] != v for k, v in
+               (("format", 1), ("protocol_min", 1), ("protocol_max", 1), ("host_layout", 2))):
+            raise ValueError("version")
+        installation = manifest["installation_uuid"]
+        if type(installation) is not str or str(uuid.UUID(installation)) != installation:
+            raise ValueError("installation")
+        sid = manifest["enrolled_sid"]
+        if (type(sid) is not str or len(sid) > 184
+                or re.fullmatch(r"S-1-(?:0|[1-9][0-9]*)(?:-(?:0|[1-9][0-9]*))*", sid) is None):
+            raise ValueError("sid")
+        sid_parts = sid.split("-")
+        if (int(sid_parts[2]) >= 2**48 or len(sid_parts[3:]) > 15
+                or any(int(part) >= 2**32 for part in sid_parts[3:])):
+            raise ValueError("sid bounds")
+        for key in ("provisioned_utc", "genesis_utc"):
+            value = manifest[key]
+            if type(value) is not str or re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{6}Z", value) is None:
+                raise ValueError("timestamp")
+            datetime.strptime(value, "%Y-%m-%dT%H:%M:%S.%fZ")
+        if (manifest["mutex_name"] != GLOBAL_MUTEX or manifest["manifest_digest_algorithm"] != "sha256"
+                or not _hex(manifest["genesis_seed"]) or not _hex(manifest["genesis_txid"])):
+            raise ValueError("authority")
+        keys = ("root_identity", "state_identity", "witness_identity", "database_identity")
+        if type(identities) is not dict or set(identities) != set(keys):
+            raise ValueError("identities")
+        if any(not _file_id(manifest[k]) or not _file_id(identities[k])
+               or canonical(manifest[k]) != canonical(identities[k]) for k in keys):
+            raise ValueError("identity mismatch")
+        manifest_hash = hashlib.sha256(manifest_bytes).hexdigest()
+        expected_marker = {
+            "InstallationUuid": ("REG_SZ", installation), "ManifestSha256": ("REG_SZ", manifest_hash),
+            "EnrolledSid": ("REG_SZ", sid), "ProtocolVersion": ("REG_DWORD", 1),
+            "RootVolume": ("REG_QWORD", manifest["root_identity"]["volume"]),
+            "RootFileId": ("REG_SZ", manifest["root_identity"]["file_id"]),
+            "ProvisioningStatus": ("REG_SZ", "READY"),
+        }
+        if type(marker) is not dict or set(marker) != set(expected_marker):
+            raise ValueError("marker")
+        for key, (kind, value) in expected_marker.items():
+            item = marker[key]
+            if (type(item) is not tuple or len(item) != 2 or item[0] != kind
+                    or type(item[1]) is not type(value) or item[1] != value):
+                raise ValueError("marker value")
+        if type(user_version) is not int or user_version != 2:
+            raise ValueError("database version")
+        expected_state = {
+            "authority": {"schema": 2, "protocol": 1, "installation": installation,
+                          "manifest_hash": manifest_hash, "sid": sid, "seq": 0,
+                          "txid": manifest["genesis_txid"], "generation": 0},
+            "slot": _idle(0), "homes": [], "children": [], "operations": [],
+        }
+        expected_hash = digest(expected_state)
+        expected_event = {"seq": 0, "txid": manifest["genesis_txid"], "previous": None,
+                          "payload": expected_hash, "kind": "GENESIS", "utc": manifest["genesis_utc"],
+                          "reservation": None, "reason": None}
+        predecessor = hashlib.sha256(bytes.fromhex(manifest["genesis_seed"])).hexdigest()
+        prepare, _, commit, head = _records(expected_state, predecessor, expected_event)
+        if (type(state) is not dict or canonical(state) != canonical(expected_state)
+                or type(event) is not dict or canonical(event) != canonical(expected_event)
+                or type(state_hash) is not str or state_hash != expected_hash
+                or type(witness) is not bytes or witness != prepare + commit
+                or type(witness_head) is not str or witness_head != head):
+            raise ValueError("genesis")
+    except (ValueError, TypeError, KeyError, OverflowError, RecursionError):
+        raise Blocked("SIMULATED_INITIAL_GENESIS_INVALID") from None
 
 
 class Admission:
