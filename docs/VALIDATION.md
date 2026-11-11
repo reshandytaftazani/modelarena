@@ -1,5 +1,11 @@
 # Validation evidence
 
+## D25b acceptance — 2026-11-11
+
+Owner supplied independent Sol XHigh verdict **D25b ACCEPT** on `fc271d56b7e52f98d6b54c9c5cb650db2a82609f` (`d25b-fix2-pre-review`): F1 closed; prior full acceptance audit stands. Verdict preserved at `C:/Users/Reshandy Taftazani A/Documents/ModelArena-Evidence/D25b/sol-owner-supplied-d25b-accept-20261111.txt`.
+
+Fix2 owner evidence: `C:/Users/Reshandy Taftazani A/Documents/ModelArena-Evidence/D25b/runs/20261111-163128-4a514b`; retention 41 passed with no skips, including F1 and the real Windows lock case. Sol verified all 17 new and 46 earlier indexed hashes, matching fourteen-file home inventories and clear process/port snapshots. Operational records remain samples/snapshots; fixture data is outside hash coverage. Other suites/build retain verified results at their recorded revisions; no full-suite rerun is claimed. Earlier pending entries are historical. No tests/builds/workers/maintenance were run in this documentation session. D25a remains accepted; G3 frozen/BLOCKED; production PRODUCTION_UNQUALIFIED.
+
 ## D25b fix2 — 2026-11-11
 
 Sol's review identified F1: an error reading an attributed extracted report member could be ignored while its manifest was removed. Fix2 prepares propagation of post-attribution inspection errors and extends the existing sample-bearing report test to require pending with the manifest/member preserved, followed by successful retry. No test, build, worker, purge or maintenance was run in this session; verification and independent F1 re-review remain pending. Sol verified 117 passing owner-run tests across the original and fix1 collections, plus the frontend build; prior failure history remains below. D25a remains accepted; D25b unaccepted; G3 frozen/BLOCKED; production PRODUCTION_UNQUALIFIED.
