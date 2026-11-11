@@ -1,5 +1,11 @@
 # Validation evidence
 
+## G3-1a.1 acceptance — 2026-11-11
+
+Owner supplied independent Sol XHigh verdict **G3-1a.1 ACCEPT** at `e7495629b935f0d953dea9c0d4c0b9838babe941` (`g3-1a1-fix1-pre-review`), meeting the original eight and fix1's four criteria. Full verdict: `C:/Users/Reshandy Taftazani A/Documents/ModelArena-Evidence/G3/sol-owner-supplied-g3-1a1-accept-20261111.txt`.
+
+Owner evidence: `C:/Users/Reshandy Taftazani A/Documents/ModelArena-Evidence/G3/runs/20261111-173802-ec0822`; five invocations passed 88/102/129/138/9, total 466, zero failures/errors/skips. The local-runtime suite includes authorized real subprocesses/training. Sol verified 25 current and 38 historical indexed hashes, matching fourteen-file home inventories and clear saved process/port snapshots; observations remain sampled/boundary evidence, and TEMP fixtures are outside hash coverage. Earlier failure/pending entries are historical and preserved. Acceptance covers this subpackage and fix1 only; G3-1a and later gates remain unaccepted. No tests or runtime operations were run in this documentation session. D25 accepted; G3 frozen/BLOCKED; production PRODUCTION_UNQUALIFIED.
+
 ## G3-1a.1 fix1 prepared — 2026-11-11
 
 Owner approved the D25b fresh-base-layout clarification and separate four-file correction. Expected in-memory DDL now includes the four deletion-intent columns, report references and cleanup-owner index; strict exact comparison remains. Focused rejection tests are prepared, not run. Owner evidence at `53a9bc0`: 88 passed, 102 passed, then 114 failed / 4 passed at `LOCAL_SCHEMA_REQUIRED`; suites 4–5 did not start. Original logs and JUnit remain at `C:/Users/Reshandy Taftazani A/Documents/ModelArena-Evidence/G3/runs/20261111-172234-5e81ba`; the earlier collector path error is preserved at sibling `20261111-170921-3cd12e`. All five corrected-candidate owner-run checks and independent review are pending. D25 accepted; G3 frozen/BLOCKED; production PRODUCTION_UNQUALIFIED.
