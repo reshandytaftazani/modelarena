@@ -1,5 +1,13 @@
 # Validation evidence
 
+## D25a UI acceptance ? 2026-11-11
+
+Owner supplied independent Terra verdict **D25a UI ACCEPT** on `7aafdbdc5875d1d026873ac9b9477fd49ccbe736` (`d25a-ui-fix6-pre-review`). Complete audit finished; F1?F3 and T1/T2 closed; no production defect proven. The documented private React test-harness limitation remains.
+
+Permanent owner-run recollection: `C:/Users/Reshandy Taftazani A/Documents/ModelArena-Evidence/D25a-ui-fix6/runs/20261111-105149-707425`. Terra verified all 16 indexed hashes; exactly M6/R2 passed (exit 0; invocation 134.844 s, collector 140.781 s). Minimum of 264 RAM samples: 5,830,537,216 bytes; starting RAM exceeded the unchanged 6.5 GiB prerequisite, reserve remained 4 GiB. Fourteen Git samples/boundary records were frozen/clean; the same 14 production-home files remained unchanged; process/port snapshots were clear. These are sampled observations and boundary snapshots, not continuous guarantees.
+
+Prior TEMP collections were not restored or newly verified. Their earlier reviewed build/finalization/comparison/jobs/upload results, original fix5 RAM setup failure and successful continuation remain historical evidence. Earlier prepared/pending entries below are historical. No tests were rerun by the reviewer or this documentation session. Acceptance covers D25a UI only; D25b remains pending, G3 frozen/BLOCKED, production PRODUCTION_UNQUALIFIED.
+
 ## D25a UI fix6 — 2026-11-10
 
 Prepared test-coverage changes address the two findings from the completed independent review:
