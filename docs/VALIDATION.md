@@ -1,5 +1,9 @@
 # Validation evidence
 
+## G3-1a.5 implementation prepared — 2026-11-13
+
+Prepared one native Windows in-memory SDDL compatibility test using a fixed synthetic SID, bounded descriptor copy and allocation cleanup. No native conversion, tests, real authority access or production changes were performed in this session. Both owner-run suites are **NOT RUN**; independent Sol XHigh review remains pending. Prior acceptances remain; G3 frozen/BLOCKED; production PRODUCTION_UNQUALIFIED.
+
 ## G3-1a.4 acceptance — 2026-11-13
 
 Owner supplied independent Sol XHigh verdict **G3-1a.4 ACCEPT** at `75ee9252c4751c226f2495ec9be9ff7fdc32e725` (`g3-1a4-pre-review`), all seven criteria met with no findings; reviewer stated they did not author the implementation. Full verdict: `C:/Users/Reshandy Taftazani A/Documents/ModelArena-Evidence/G3/sol-owner-supplied-g3-1a4-accept-20261113.txt`.

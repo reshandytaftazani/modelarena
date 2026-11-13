@@ -140,6 +140,50 @@ def _synthetic_descriptor(*, dacl_first=False, reverse_aces=False):
     return header + (acl + owner if dacl_first else owner + acl)
 
 
+def test_windows_generated_synthetic_descriptor_matches_accepted_profile():
+    """Convert a fixed in-memory SDDL fixture; never inspect or alter an object."""
+    import ctypes
+    from ctypes import wintypes
+
+    assert os.name == "nt", "native synthetic descriptor compatibility requires Windows"
+    advapi = ctypes.WinDLL("advapi32", use_last_error=True)
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    convert = advapi.ConvertStringSecurityDescriptorToSecurityDescriptorW
+    convert.argtypes = (wintypes.LPCWSTR, wintypes.DWORD, ctypes.POINTER(ctypes.c_void_p),
+                        ctypes.POINTER(wintypes.ULONG))
+    convert.restype = wintypes.BOOL
+    free = kernel.LocalFree
+    free.argtypes = (ctypes.c_void_p,)
+    free.restype = ctypes.c_void_p
+
+    descriptor = ctypes.c_void_p()
+    size = wintypes.ULONG()
+    sddl = "O:BAD:P(A;;KA;;;SY)(A;;KA;;;BA)(A;;KR;;;S-1-5-21-16909060)"
+    try:
+        success = convert(sddl, 1, ctypes.byref(descriptor), ctypes.byref(size))
+        error = ctypes.get_last_error() if not success else 0
+        print(f"Synthetic SDDL conversion: success={bool(success)} size={size.value} error={error}", flush=True)
+        assert success, f"synthetic SDDL conversion failed with Windows error {error}"
+        assert descriptor.value, "synthetic SDDL conversion returned a null descriptor"
+        assert 20 <= size.value <= 1024, f"synthetic descriptor size outside approved bound: {size.value}"
+        raw = ctypes.string_at(descriptor, size.value)
+        print(f"Synthetic descriptor bytes ({size.value}): {raw.hex()}", flush=True)
+    finally:
+        if descriptor.value:
+            remaining = free(descriptor)
+            assert not remaining, "LocalFree failed for synthetic descriptor"
+
+    expected = {
+        "owner": "S-1-5-32-544", "dacl_present": True, "dacl_protected": True,
+        "aces": [
+            {"type": "allow", "flags": 0, "sid": "S-1-5-18", "mask": 0xF003F},
+            {"type": "allow", "flags": 0, "sid": "S-1-5-32-544", "mask": 0xF003F},
+            {"type": "allow", "flags": 0, "sid": "S-1-5-21-16909060", "mask": 0x20019},
+        ],
+    }
+    assert windows._parse_simulated_registry_descriptor(raw, "S-1-5-21-16909060") == expected
+
+
 @pytest.mark.parametrize("dacl_first", [False, True])
 @pytest.mark.parametrize("reverse_aces", [False, True])
 def test_simulated_descriptor_valid_bytes_and_policy(monkeypatch, dacl_first, reverse_aces):
