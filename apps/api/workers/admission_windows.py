@@ -1,7 +1,7 @@
 """Lazy, dependency-free Win32 admission adapters. No import-time OS access."""
 from __future__ import annotations
 
-from contextlib import contextmanager
+from contextlib import contextmanager, ExitStack
 import ctypes as c
 from ctypes import wintypes as w
 from dataclasses import dataclass
@@ -146,6 +146,288 @@ def _observe_registry_marker() -> dict[str, tuple[str, str | int]]:
     except OSError:
         raise WindowsAdmissionError("MARKER_READ") from None
     return observations
+
+
+def _observe_registry_security(enrolled_sid: str) -> None:
+    """Acquire the fixed key's descriptor and enforce the accepted strict subset.
+
+    Native output outside that subset is unavailable, not a reason to reinterpret
+    or relax the accepted descriptor parser.
+    """
+    require_windows()
+    import winreg
+
+    try:
+        for name in (r"SOFTWARE\ModelArena", r"SOFTWARE\ModelArena\Admission",
+                     r"SOFTWARE\ModelArena\Admission\v1"):
+            with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, name,
+                                0, 0x00020000 | winreg.KEY_WOW64_64KEY) as key:
+                size = w.DWORD()
+                get = _fn(_dll("advapi32"), "RegGetKeySecurity", w.LONG, w.HANDLE,
+                          w.DWORD, c.c_void_p, c.POINTER(w.DWORD))
+                result = get(int(key), 1 | 4, None, c.byref(size))
+                if result != 122 or not 20 <= size.value <= 1024:
+                    raise WindowsAdmissionError("MARKER_SECURITY")
+                descriptor = c.create_string_buffer(size.value)
+                if get(int(key), 1 | 4, descriptor, c.byref(size)) != 0 or not 20 <= size.value <= 1024:
+                    raise WindowsAdmissionError("MARKER_SECURITY")
+                _parse_simulated_registry_descriptor(descriptor.raw[:size.value], enrolled_sid)
+    except WindowsAdmissionError:
+        raise
+    except OSError:
+        raise WindowsAdmissionError("MARKER_SECURITY") from None
+
+
+def _validate_production_security(paths: tuple[Path, ...], enrolled_sid: str) -> None:
+    """Validate the fixed protected object ACL profiles while paths are pinned."""
+    if len(paths) != 8:
+        raise WindowsAdmissionError("PATH_SECURITY")
+    system, administrators = "S-1-5-18", "S-1-5-32-544"
+    profiles = (
+        {(system, 0, 0x1F01FF), (administrators, 0, 0x1F01FF), (enrolled_sid, 0, 0x1200A9)},
+        {(system, 3, 0x1F01FF), (administrators, 3, 0x1F01FF),
+         (enrolled_sid, 0, 0x1201BF), (enrolled_sid, 9, 0x13019F)},
+        {(system, 3, 0x1F01FF), (administrators, 3, 0x1F01FF),
+         (enrolled_sid, 0, 0x1201BF), (enrolled_sid, 9, 0x13019F)},
+        {(system, 0, 0x1F01FF), (administrators, 0, 0x1F01FF), (enrolled_sid, 0, 0x13019F)},
+        {(system, 0, 0x1F01FF), (administrators, 0, 0x1F01FF), (enrolled_sid, 0, 0x13019F)},
+        {(system, 0, 0x1F01FF), (administrators, 0, 0x1F01FF), (enrolled_sid, 0, 0x120089)},
+        {(system, 0, 0x1F01FF), (administrators, 0, 0x1F01FF), (enrolled_sid, 0, 0x1200A9)},
+        {(system, 0, 0x1F01FF), (administrators, 0, 0x1F01FF), (enrolled_sid, 0, 0x1200A9)},
+    )
+    adv, kernel = _dll("advapi32"), _dll("kernel32")
+    get = _fn(adv, "GetNamedSecurityInfoW", w.DWORD, w.LPCWSTR, c.c_int, w.DWORD,
+              c.POINTER(c.c_void_p), c.c_void_p, c.POINTER(c.c_void_p), c.c_void_p,
+              c.POINTER(c.c_void_p))
+    for path, expected in zip(paths, profiles):
+        owner, dacl, descriptor = c.c_void_p(), c.c_void_p(), c.c_void_p()
+        if get(str(path), 1, 1 | 4, c.byref(owner), None, c.byref(dacl), None, c.byref(descriptor)):
+            raise WindowsAdmissionError("PATH_SECURITY")
+        try:
+            control, revision = w.WORD(), w.DWORD()
+            _check(_fn(adv, "GetSecurityDescriptorControl", w.BOOL, c.c_void_p,
+                       c.POINTER(w.WORD), c.POINTER(w.DWORD))(
+                           descriptor, c.byref(control), c.byref(revision)), "PATH_SECURITY")
+            if not owner or not dacl or _sid_text(owner) != administrators or not control.value & 0x1000:
+                raise WindowsAdmissionError("PATH_SECURITY")
+            count = c.cast(dacl, c.POINTER(w.WORD))[2]
+            if count != len(expected):
+                raise WindowsAdmissionError("PATH_SECURITY")
+            observed = set()
+            for index in range(count):
+                ace = c.c_void_p()
+                _check(_fn(adv, "GetAce", w.BOOL, c.c_void_p, w.DWORD,
+                           c.POINTER(c.c_void_p))(dacl, index, c.byref(ace)), "PATH_SECURITY")
+                header = c.cast(ace, c.POINTER(c.c_ubyte))
+                if header[0] != 0:
+                    raise WindowsAdmissionError("PATH_SECURITY")
+                mask = c.cast(ace.value + 4, c.POINTER(w.DWORD))[0]
+                entry = (_sid_text(ace.value + 8), header[1], mask)
+                if entry in observed:
+                    raise WindowsAdmissionError("PATH_SECURITY")
+                observed.add(entry)
+            if observed != expected:
+                raise WindowsAdmissionError("PATH_SECURITY")
+        finally:
+            _fn(kernel, "LocalFree", c.c_void_p, c.c_void_p)(descriptor)
+
+
+@contextmanager
+def _security_attributes(sddl: str):
+    class Attributes(c.Structure):
+        _fields_ = [("length", w.DWORD), ("descriptor", c.c_void_p), ("inherit", w.BOOL)]
+
+    descriptor = c.c_void_p()
+    _check(_fn(_dll("advapi32"), "ConvertStringSecurityDescriptorToSecurityDescriptorW",
+               w.BOOL, w.LPCWSTR, w.DWORD, c.POINTER(c.c_void_p), c.c_void_p)(
+                   sddl, 1, c.byref(descriptor), None), "PROVISION_SECURITY")
+    try:
+        yield Attributes(c.sizeof(Attributes), descriptor, False)
+    finally:
+        _fn(_dll("kernel32"), "LocalFree", c.c_void_p, c.c_void_p)(descriptor)
+
+
+def _provision_sid(sid: str) -> None:
+    _validate_simulated_registry_dacl({
+        "owner": "S-1-5-32-544", "dacl_present": True, "dacl_protected": True,
+        "aces": [{"type": "allow", "flags": 0, "sid": principal, "mask": mask}
+                 for principal, mask in (("S-1-5-18", 0xF003F),
+                                          ("S-1-5-32-544", 0xF003F), (sid, 0x20019))],
+    }, sid)
+
+
+def _provision_check_fresh(root: Path) -> None:
+    """Refuse any existing or inaccessible fixed bootstrap target."""
+    import winreg
+    try:
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\ModelArena",
+                            0, winreg.KEY_READ | winreg.KEY_WOW64_64KEY):
+            raise WindowsAdmissionError("PROVISION_EXISTING_OR_UNAVAILABLE")
+    except FileNotFoundError:
+        pass
+    except OSError:
+        raise WindowsAdmissionError("PROVISION_EXISTING_OR_UNAVAILABLE") from None
+    try:
+        root.parents[1].lstat()
+    except FileNotFoundError:
+        return
+    except OSError:
+        raise WindowsAdmissionError("PROVISION_EXISTING_OR_UNAVAILABLE") from None
+    raise WindowsAdmissionError("PROVISION_EXISTING_OR_UNAVAILABLE")
+
+
+def _provision_marker_start(sid: str) -> None:
+    """Create the fixed marker exclusively, leaving PROVISIONING on interruption."""
+    _provision_sid(sid)
+    import winreg
+    adv = _dll("advapi32")
+    created = []
+    sddl = f"O:BAD:P(A;;KA;;;SY)(A;;KA;;;BA)(A;;KR;;;{sid})"
+    try:
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, "SOFTWARE", 0,
+                            winreg.KEY_CREATE_SUB_KEY | winreg.KEY_WOW64_64KEY) as software, \
+                _security_attributes(sddl) as attributes:
+            parent = int(software)
+            create = _fn(adv, "RegCreateKeyExW", w.LONG, w.HANDLE, w.LPCWSTR, w.DWORD,
+                         w.LPWSTR, w.DWORD, w.DWORD, c.c_void_p, c.POINTER(w.HANDLE), c.POINTER(w.DWORD))
+            for name in ("ModelArena", "Admission", "v1"):
+                handle, disposition = w.HANDLE(), w.DWORD()
+                result = create(parent, name, 0, None, 0, 0xF003F | 0x100,
+                                c.byref(attributes), c.byref(handle), c.byref(disposition))
+                if result or disposition.value != 1:
+                    if handle:
+                        _fn(adv, "RegCloseKey", w.LONG, w.HANDLE)(handle)
+                    raise WindowsAdmissionError("PROVISION_EXISTING_OR_UNAVAILABLE")
+                created.append(handle)
+                parent = handle.value
+        _provision_marker_value(created[-1], "ProvisioningStatus", "REG_SZ", "PROVISIONING")
+    finally:
+        for handle in reversed(created):
+            _fn(adv, "RegCloseKey", w.LONG, w.HANDLE)(handle)
+
+
+def _provision_marker_value(handle, name: str, kind: str, value: str | int) -> None:
+    if kind == "REG_SZ":
+        buffer = c.create_unicode_buffer(value)
+        code, length = 1, c.sizeof(buffer)
+    elif kind == "REG_DWORD":
+        buffer = w.DWORD(value)
+        code, length = 4, c.sizeof(buffer)
+    elif kind == "REG_QWORD":
+        buffer = c.c_ulonglong(value)
+        code, length = 11, c.sizeof(buffer)
+    else:
+        raise WindowsAdmissionError("PROVISION_MARKER")
+    result = _fn(_dll("advapi32"), "RegSetValueExW", w.LONG, w.HANDLE, w.LPCWSTR,
+                 w.DWORD, w.DWORD, c.c_void_p, w.DWORD)(handle, name, 0, code,
+                                                         c.byref(buffer), length)
+    if result:
+        raise WindowsAdmissionError("PROVISION_MARKER")
+
+
+def _provision_marker_finish(values: dict[str, tuple[str, str | int]], *, ready: bool = False) -> None:
+    import winreg
+    try:
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\ModelArena\Admission\v1",
+                            0, winreg.KEY_SET_VALUE | winreg.KEY_QUERY_VALUE | winreg.KEY_WOW64_64KEY) as key:
+            if winreg.QueryValueEx(key, "ProvisioningStatus") != ("PROVISIONING", winreg.REG_SZ):
+                raise WindowsAdmissionError("PROVISION_MARKER")
+            if ready:
+                if _observe_registry_marker() != values:
+                    raise WindowsAdmissionError("PROVISION_MARKER")
+                _provision_marker_value(int(key), "ProvisioningStatus", "REG_SZ", "READY")
+            else:
+                for name, (kind, value) in values.items():
+                    if name != "ProvisioningStatus":
+                        _provision_marker_value(int(key), name, kind, value)
+    except OSError:
+        raise WindowsAdmissionError("PROVISION_MARKER") from None
+
+
+def _provision_directory(path: Path, sid: str, *, leaf: bool = False) -> None:
+    _provision_sid(sid)
+    if leaf:
+        sddl = (f"O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)"
+                f"(A;;0x001201bf;;;{sid})(A;OIIO;0x0013019f;;;{sid})")
+    else:
+        sddl = f"O:BAD:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;0x001200a9;;;{sid})"
+    with _security_attributes(sddl) as attributes:
+        _check(_fn(_dll("kernel32"), "CreateDirectoryW", w.BOOL, w.LPCWSTR, c.c_void_p)(
+            str(path), c.byref(attributes)), "PROVISION_EXISTING_OR_UNAVAILABLE")
+
+
+def _provision_file(path: Path, sid: str, *, writable: bool) -> None:
+    _provision_sid(sid)
+    mask = "0x0013019f" if writable else "0x00120089"
+    sddl = f"O:BAD:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;{mask};;;{sid})"
+    with _security_attributes(sddl) as attributes:
+        handle = _fn(_dll("kernel32"), "CreateFileW", w.HANDLE, w.LPCWSTR, w.DWORD, w.DWORD,
+                     c.c_void_p, w.DWORD, w.DWORD, w.HANDLE)(
+                         str(path), 0xC0000000, 0, c.byref(attributes), 1, 0x80, None)
+        if handle == c.c_void_p(-1).value:
+            raise WindowsAdmissionError("PROVISION_EXISTING_OR_UNAVAILABLE")
+        _fn(_dll("kernel32"), "CloseHandle", w.BOOL, w.HANDLE)(handle)
+
+
+def _qualification_effective_rights(paths: tuple[Path, ...]) -> dict[str, int]:
+    """Use the current token, including enabled groups, for fixed object rights."""
+    import winreg
+
+    class GenericMapping(c.Structure):
+        _fields_ = [("read", w.DWORD), ("write", w.DWORD), ("execute", w.DWORD), ("all", w.DWORD)]
+
+    adv, kernel = _dll("advapi32"), _dll("kernel32")
+    token, impersonation = w.HANDLE(), w.HANDLE()
+    close = _fn(kernel, "CloseHandle", w.BOOL, w.HANDLE)
+    _check(_fn(adv, "OpenProcessToken", w.BOOL, w.HANDLE, w.DWORD, c.POINTER(w.HANDLE))(
+        _fn(kernel, "GetCurrentProcess", w.HANDLE)(), 0xA, c.byref(token)), "TOKEN_UNKNOWN")
+    try:
+        _check(_fn(adv, "DuplicateToken", w.BOOL, w.HANDLE, c.c_int, c.POINTER(w.HANDLE))(
+            token, 2, c.byref(impersonation)), "TOKEN_UNKNOWN")
+        result = {}
+        with ExitStack() as stack:
+            keys = [(label, stack.enter_context(winreg.OpenKey(
+                winreg.HKEY_LOCAL_MACHINE, name, 0, 0x20000 | winreg.KEY_WOW64_64KEY)))
+                for label, name in (("registry_parent", r"SOFTWARE\ModelArena"),
+                                    ("registry_admission", r"SOFTWARE\ModelArena\Admission"),
+                                    ("marker", r"SOFTWARE\ModelArena\Admission\v1"))]
+            for label, target in [*[(label, int(key)) for label, key in keys], *[(str(p), p) for p in paths]]:
+                descriptor = c.c_void_p()
+                if label in {"registry_parent", "registry_admission", "marker"}:
+                    error = _fn(adv, "GetSecurityInfo", w.DWORD, w.HANDLE, c.c_int, w.DWORD,
+                                c.c_void_p, c.c_void_p, c.c_void_p, c.c_void_p,
+                                c.POINTER(c.c_void_p))(target, 4, 1 | 2 | 4, None, None, None, None,
+                                                       c.byref(descriptor))
+                    mapping = GenericMapping(0x20019, 0x20006, 0x20019, 0xF003F)
+                else:
+                    error = _fn(adv, "GetNamedSecurityInfoW", w.DWORD, w.LPCWSTR, c.c_int, w.DWORD,
+                                c.c_void_p, c.c_void_p, c.c_void_p, c.c_void_p,
+                                c.POINTER(c.c_void_p))(str(target), 1, 1 | 2 | 4, None, None, None, None,
+                                                       c.byref(descriptor))
+                    mapping = GenericMapping(0x120089, 0x120116, 0x1200A0, 0x1F01FF)
+                if error or not descriptor:
+                    raise WindowsAdmissionError("EFFECTIVE_RIGHTS_UNKNOWN")
+                try:
+                    privileges = c.create_string_buffer(4096)
+                    size, granted, status = w.DWORD(len(privileges)), w.DWORD(), w.BOOL()
+                    _check(_fn(adv, "AccessCheck", w.BOOL, c.c_void_p, w.HANDLE, w.DWORD,
+                               c.POINTER(GenericMapping), c.c_void_p, c.POINTER(w.DWORD),
+                               c.POINTER(w.DWORD), c.POINTER(w.BOOL))(
+                                   descriptor, impersonation, 0x02000000, c.byref(mapping),
+                                   privileges, c.byref(size), c.byref(granted), c.byref(status)),
+                           "EFFECTIVE_RIGHTS_UNKNOWN")
+                    if not status.value:
+                        raise WindowsAdmissionError("EFFECTIVE_RIGHTS_UNKNOWN")
+                    result[label] = granted.value
+                finally:
+                    _fn(kernel, "LocalFree", c.c_void_p, c.c_void_p)(descriptor)
+        return result
+    except OSError:
+        raise WindowsAdmissionError("EFFECTIVE_RIGHTS_UNKNOWN") from None
+    finally:
+        if impersonation:
+            close(impersonation)
+        close(token)
 
 
 def _dll(name: str):

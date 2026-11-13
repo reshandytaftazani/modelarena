@@ -207,12 +207,20 @@ def test_production_cli_refuses_before_store_or_numerical_imports(tmp_path, modu
     script = """
 import importlib, sys
 from apps.api.workers.admission import Blocked
+from apps.api.workers import admission_windows as win
+def unavailable(*args, **kwargs):
+    raise win.WindowsAdmissionError('MARKER_UNAVAILABLE')
+def unexpected(*args, **kwargs):
+    raise AssertionError('unexpected native authority observation')
+win._observe_registry_marker = unavailable
+win.production_location = unexpected
+win._dll = unexpected
 module = importlib.import_module(sys.argv[1])
 module.load_settings = lambda: (_ for _ in ()).throw(AssertionError('settings accessed'))
 try:
     module.main(sys.argv[2:])
 except Blocked as exc:
-    assert str(exc) in ('PRODUCTION_UNQUALIFIED', 'PRIVATE_CHANNEL_REQUIRED')
+    assert str(exc) in ('PRODUCTION_UNQUALIFIED', 'PRIVATE_CHANNEL_REQUIRED', 'MARKER_UNAVAILABLE')
 else:
     raise AssertionError('launcher admitted')
 assert not {'numpy','sklearn','torch','mlflow'}.intersection(sys.modules)

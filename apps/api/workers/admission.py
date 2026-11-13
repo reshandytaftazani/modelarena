@@ -25,6 +25,7 @@ import time
 from typing import Callable, Iterator, TypedDict
 import uuid
 
+from . import admission_windows as windows
 from .admission_windows import (FileIdentity, ProcessIdentity, WindowsAdmissionError,
                                 WindowsMutex, allocation_unit, pinned_paths, process_identity, require_windows)
 
@@ -341,12 +342,16 @@ def _validate(state: dict, manifest: dict) -> None:
     if manifest["format"] == 2:
         _validate_v2(state, manifest)
         return
+    _validate_state_v1(state, manifest["installation"], manifest["sid"], digest(manifest))
+
+
+def _validate_state_v1(state: dict, installation: str, sid: str, manifest_hash: str) -> None:
     a, s = state["authority"], state["slot"]
     if (set(a) != {"schema", "protocol", "installation", "manifest_hash", "sid", "seq", "txid", "generation"}
             or type(a["schema"]) is not int or a["schema"] != 1
             or type(a["protocol"]) is not int or a["protocol"] != 1
-            or a["installation"] != manifest["installation"]
-            or a["manifest_hash"] != digest(manifest) or a["sid"] != manifest["sid"]
+            or a["installation"] != installation
+            or a["manifest_hash"] != manifest_hash or a["sid"] != sid
             or type(a["seq"]) is not int or a["seq"] < 0
             or type(a["generation"]) is not int or a["generation"] < 0 or not _hex(a["txid"])):
         raise Blocked("STATE_INVALID")
@@ -423,6 +428,12 @@ def _validate(state: dict, manifest: dict) -> None:
 
 def _validate_v2(state: dict, manifest: dict) -> None:
     """Validate retained history, then apply the unchanged v1 active-slot rules."""
+    _validate_state_v2(state, manifest["installation"], manifest["sid"], digest(manifest),
+                       lambda path: _test_root(path) == path)
+
+
+def _validate_state_v2(state: dict, installation: str, sid: str, manifest_hash: str,
+                       valid_home_path: Callable[[Path], bool]) -> None:
     if type(state["authority"]["schema"]) is not int or state["authority"]["schema"] != 2:
         raise Blocked("SCHEMA_UNKNOWN")
     slot = state["slot"]
@@ -439,7 +450,7 @@ def _validate_v2(state: dict, manifest: dict) -> None:
         seen.add(key)
         _identity(child["identity"])
         _identity(child["parent"])
-        if (child["identity"]["sid"] != manifest["sid"] or child["parent"]["sid"] != manifest["sid"]
+        if (child["identity"]["sid"] != sid or child["parent"]["sid"] != sid
                 or child["mode"] not in ("self", "process")
                 or (child["mode"] == "self") != (child["identity"] == child["parent"])):
             raise Blocked("CHILD_UNKNOWN")
@@ -463,8 +474,7 @@ def _validate_v2(state: dict, manifest: dict) -> None:
         raise Blocked("CHILD_UNKNOWN")
     # This is a validation-only projection; persisted hashes cover ALL history.
     view = json.loads(canonical(state))
-    v1_manifest = {**manifest, "format": 1}
-    view["authority"].update(schema=1, manifest_hash=digest(v1_manifest))
+    view["authority"].update(schema=1)
     view["children"] = [c for c in view["children"] if
                         (c["reservation"], c["ordinal"]) == (slot["reservation"], slot["ordinal"])]
     for child in view["children"]:
@@ -480,14 +490,14 @@ def _validate_v2(state: dict, manifest: dict) -> None:
             raise Blocked("HOME_UNKNOWN")
         file_key = canonical(home["identity"])
         if (file_key in home_files or Path(home["database"]).parent != Path(home["path"])
-                or _test_root(Path(home["path"])) != Path(home["path"])
-                or _test_root(Path(home["database"])) != Path(home["database"])):
+                or not valid_home_path(Path(home["path"]))
+                or not valid_home_path(Path(home["database"]))):
             raise Blocked("HOME_UNKNOWN")
         home_files.add(file_key)
         del home["database"], home["directory_identity"]
-    if state["authority"]["manifest_hash"] != digest(manifest):
+    if state["authority"]["manifest_hash"] != manifest_hash:
         raise Blocked("STATE_INVALID")
-    _validate(view, v1_manifest)
+    _validate_state_v1(view, installation, sid, manifest_hash)
 
 
 @dataclass(frozen=True)
@@ -709,17 +719,153 @@ def _validate_simulated_initial_genesis(
         raise Blocked("SIMULATED_INITIAL_GENESIS_INVALID") from None
 
 
+def _validate_production_genesis_anchor(
+    manifest_bytes: bytes, marker: dict, identities: dict, user_version: int,
+    genesis_event: dict, genesis_witness: bytes, genesis_head: str,
+) -> None:
+    """Validate a supplied genesis prefix, independently of the current state.
+
+    This performs no authority access and does not validate later history or
+    authorize work. The complete initial state is fixed by the manifest.
+    """
+    try:
+        manifest = json.loads(manifest_bytes)
+        state = {
+            "authority": {"schema": 2, "protocol": 1,
+                          "installation": manifest["installation_uuid"],
+                          "manifest_hash": hashlib.sha256(manifest_bytes).hexdigest(),
+                          "sid": manifest["enrolled_sid"], "seq": 0,
+                          "txid": manifest["genesis_txid"], "generation": 0},
+            "slot": _idle(0), "homes": [], "children": [], "operations": [],
+        }
+        _validate_simulated_initial_genesis(
+            manifest_bytes, marker, identities, user_version, state, genesis_event,
+            digest(state), genesis_witness, genesis_head,
+        )
+    except Blocked:
+        raise
+    except (ValueError, TypeError, KeyError, OverflowError, RecursionError):
+        raise Blocked("SIMULATED_INITIAL_GENESIS_INVALID") from None
+
+
+def _validate_production_history(
+    manifest_bytes: bytes, marker: dict, identities: dict, user_version: int,
+    state: dict, state_hash: str, witness: bytes, witness_head: str,
+    events: list[tuple[int, str, str]],
+) -> None:
+    """Validate supplied witnessed history; the caller must validate current state semantics."""
+    try:
+        if (type(witness) is not bytes or len(witness) > JOURNAL_LIMIT
+                or type(events) is not list or not events or type(state) is not dict
+                or type(state_hash) is not str or digest(state) != state_hash
+                or type(witness_head) is not str or not _hex(witness_head)):
+            raise ValueError("history")
+        manifest = json.loads(manifest_bytes)
+        previous = hashlib.sha256(bytes.fromhex(manifest["genesis_seed"])).hexdigest()
+        offset = 0
+        records = []
+        frames = []
+        heads = []
+        while offset < len(witness):
+            start = offset
+            if offset + 4 > len(witness):
+                raise ValueError("frame prefix")
+            size = struct.unpack_from(">I", witness, offset)[0]
+            offset += 4
+            if not 0 < size <= MAX_FRAME or offset + size > len(witness):
+                raise ValueError("frame length")
+            raw = witness[offset:offset + size]
+            offset += size
+            item = json.loads(raw)
+            if (type(item) is not dict or set(item) != {"body", "hash"}
+                    or type(item["body"]) is not dict
+                    or set(item["body"]) != {"previous", "record"}
+                    or item["body"]["previous"] != previous
+                    or digest(item["body"]) != item["hash"] or canonical(item) != raw
+                    or type(item["body"]["record"]) is not dict):
+                raise ValueError("frame")
+            previous = item["hash"]
+            records.append(item["body"]["record"])
+            heads.append(previous)
+            frames.append(witness[start:offset])
+        if len(records) != 2 * len(events) or not records:
+            raise ValueError("history length")
+        prior_event = None
+        txids = set()
+        for index, row in enumerate(events):
+            if type(row) is not tuple or len(row) != 3:
+                raise ValueError("event row")
+            seq, data, event_hash = row
+            if type(seq) is not int or seq != index or type(data) is not str:
+                raise ValueError("event sequence")
+            event = json.loads(data)
+            prepare, commit = records[2 * index:2 * index + 2]
+            if (type(event) is not dict
+                    or set(event) != {"seq", "txid", "previous", "payload", "kind", "utc", "reservation", "reason"}
+                    or canonical(event).decode("utf-8") != data or digest(event) != event_hash
+                    or type(event["seq"]) is not int or event["seq"] != seq
+                    or event["previous"] != prior_event or not _hex(event["txid"]) or event["txid"] in txids
+                    or set(prepare) != {"kind", "seq", "txid", "state_hash", "event_hash"}
+                    or set(commit) != {"kind", "seq", "txid", "prepare"}
+                    or prepare["kind"] != "PREPARE" or commit["kind"] != "COMMIT"
+                    or type(prepare["seq"]) is not int or prepare["seq"] != seq
+                    or type(commit["seq"]) is not int or commit["seq"] != seq
+                    or prepare["txid"] != event["txid"] or commit["txid"] != event["txid"]
+                    or prepare["event_hash"] != event_hash or prepare["state_hash"] != event["payload"]
+                    or commit["prepare"] != heads[2 * index]):
+                raise ValueError("history mismatch")
+            if index == 0:
+                _validate_production_genesis_anchor(manifest_bytes, marker, identities, user_version,
+                                                    event, frames[0] + frames[1], heads[1])
+            prior_event = event_hash
+            txids.add(event["txid"])
+        if (previous != witness_head or records[-2]["state_hash"] != state_hash
+                or type(state["authority"]["seq"]) is not int
+                or state["authority"]["seq"] != len(events) - 1
+                or records[-1]["txid"] != state["authority"]["txid"]):
+            raise ValueError("head")
+    except (Blocked, ValueError, TypeError, KeyError, IndexError, OverflowError, RecursionError):
+        raise Blocked("TRANSITION_UNCERTAIN") from None
+
+
+def _validate_production_observations(
+    manifest_bytes: bytes, marker: dict, identities: dict, user_version: int,
+    state: dict, state_hash: str, witness: bytes, witness_head: str,
+    events: list[tuple[int, str, str]],
+) -> None:
+    """Validate supplied bytes and layout; no OS observation or work authorization."""
+    _validate_production_history(manifest_bytes, marker, identities, user_version,
+                                 state, state_hash, witness, witness_head, events)
+    try:
+        manifest = json.loads(manifest_bytes)
+
+        def valid_home_path(path: Path) -> bool:
+            text = str(path)
+            return (path.is_absolute() and not text.startswith(("\\\\", "//"))
+                    and ":" not in text[2:] and ".." not in path.parts)
+
+        _validate_state_v2(state, manifest["installation_uuid"], manifest["enrolled_sid"],
+                           hashlib.sha256(manifest_bytes).hexdigest(), valid_home_path)
+    except Blocked:
+        raise
+    except (ValueError, TypeError, KeyError, IndexError, AttributeError, OverflowError, RecursionError):
+        raise Blocked("STATE_INVALID") from None
+
+
+@dataclass(frozen=True)
+class ProductionAuthority:
+    """Fixed production authority capability; carries no caller-provided path."""
+
+
 class Admission:
-    def __init__(self, authority: TestAuthority | None):
+    def __init__(self, authority: TestAuthority | ProductionAuthority | None):
         self.authority = authority
         self._fault: Callable[[str], None] = lambda _: None
 
     @classmethod
     def for_production(cls) -> Admission:
         require_windows()
-        # Deliberately no HKLM/ProgramData access or test-capability parameter.
-        # Later bootstrap/boot qualification must be independently implemented.
-        return cls(None)
+        return cls(ProductionAuthority())
 
     @classmethod
     def for_test(cls, authority: TestAuthority) -> Admission:
@@ -731,7 +877,7 @@ class Admission:
     @contextmanager
     def _locked(self, *, readonly: bool = False) -> Iterator[tuple[sqlite3.Connection, dict, str, dict]]:
         authority = self.authority
-        if authority is None:
+        if type(authority) is not TestAuthority:
             raise Blocked("PRODUCTION_UNQUALIFIED")
         started = time.monotonic()
         mutex = None
@@ -807,8 +953,66 @@ class Admission:
                         state["authority"]["seq"], digest(state), state["slot"]["reservation"])
 
     def inspect_authority(self) -> Snapshot:
+        if type(self.authority) is ProductionAuthority:
+            self._inspect_production()
+            # A valid store is not boot, interval, enrollment or launcher qualification.
+            raise Blocked("PRODUCTION_UNQUALIFIED")
         with self._locked(readonly=True) as (_, state, _, _):
             return self._snapshot(state)
+
+    def _inspect_production(self) -> Snapshot:
+        """Read and validate existing production observations; never authorize work."""
+        mutex = None
+        try:
+            marker = windows._observe_registry_marker()
+            sid = marker["EnrolledSid"][1]
+            if type(sid) is not str or process_identity().sid != sid:
+                raise Blocked("PRINCIPAL_UNKNOWN")
+            windows._observe_registry_security(sid)
+            root = windows.production_location()
+            database, witness = root / "state" / "host.sqlite3", root / "witness" / "transitions.log"
+            manifest_path = root / "authority.json"
+            paths = (root, root / "state", root / "witness", database, witness, manifest_path,
+                     root.parent, root.parents[1])
+            mutex = WindowsMutex(GLOBAL_MUTEX, sid)
+            with mutex:
+                if mutex.abandoned:
+                    raise Blocked("MUTEX_ABANDONED")
+                with pinned_paths(paths) as ids:
+                    windows._validate_production_security(paths, sid)
+                    for suffix in ("-journal", "-wal", "-shm"):
+                        try:
+                            Path(str(database) + suffix).lstat()
+                        except FileNotFoundError:
+                            continue
+                        raise Blocked("TRANSITION_UNCERTAIN")
+                    with manifest_path.open("rb") as source:
+                        raw = source.read(MAX_FRAME + 1)
+                    with witness.open("rb") as source:
+                        witness_bytes = source.read(JOURNAL_LIMIT + 1)
+                    if len(raw) > MAX_FRAME or len(witness_bytes) > JOURNAL_LIMIT:
+                        raise Blocked("AUTHORITY_UNAVAILABLE")
+                    identities = {key: asdict(ids[str(path)]) for key, path in (
+                        ("root_identity", root), ("state_identity", root / "state"),
+                        ("witness_identity", root / "witness"), ("database_identity", database))}
+                    with _connection(database, readonly=True) as db:
+                        state, state_hash, head = _load(db)
+                        version = db.execute("PRAGMA user_version").fetchone()[0]
+                        events = db.execute("SELECT seq,data,hash FROM events ORDER BY seq").fetchall()
+                        _validate_production_observations(raw, marker, identities, version, state,
+                                                          state_hash, witness_bytes, head, events)
+                    if windows._observe_registry_marker() != marker:
+                        raise Blocked("AUTHORITY_LOST")
+                    return self._snapshot(state)
+        except Blocked:
+            raise
+        except WindowsAdmissionError as exc:
+            raise Blocked(str(exc)) from None
+        except (OSError, sqlite3.Error, ValueError, KeyError, TypeError, IndexError, AttributeError):
+            raise Blocked("AUTHORITY_UNAVAILABLE") from None
+        finally:
+            if mutex:
+                mutex.close()
 
     def inspect_recovery(self) -> Snapshot:
         """Evidence-only snapshot; never takes over, repairs or releases."""

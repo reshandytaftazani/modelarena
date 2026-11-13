@@ -1,5 +1,9 @@
 # Validation evidence
 
+## G3-1a remaining Packages A/B — candidate preparation, 2026-11-13
+
+Prepared existing-only production observations, witnessed-history validation, fresh-only provisioning, simulated fixtures and numbered Package C instructions. The owner approved the additional launcher-test file solely for subprocess observation mocks; the earlier partial status is historical. Tests and native/authority operations were not run. Owner-run verification and independent review remain pending; Package C execution is unauthorized. G3-1a is not accepted; G3 remains frozen/BLOCKED and production PRODUCTION_UNQUALIFIED.
+
 ## G3-1a.5 acceptance — 2026-11-13
 
 Owner supplied independent Sol XHigh verdict **G3-1a.5 ACCEPT** at `e98eb68692ccd37cb13930b8b6e9ca787fdccdf1` (`g3-1a5-pre-review`), all five criteria met with no findings; reviewer stated they did not author the implementation. Full verdict: `C:/Users/Reshandy Taftazani A/Documents/ModelArena-Evidence/G3/sol-owner-supplied-g3-1a5-accept-20261113.txt`.

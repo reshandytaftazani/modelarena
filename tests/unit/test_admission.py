@@ -9,6 +9,7 @@ import sqlite3
 import sys
 import struct
 from copy import deepcopy
+from contextlib import contextmanager
 from types import SimpleNamespace
 
 import pytest
@@ -480,6 +481,88 @@ def test_simulated_initial_genesis_independent_bytes_and_hashes():
     admission._validate_simulated_initial_genesis(*observations)
 
 
+def test_production_genesis_anchor_uses_supplied_prefix_only():
+    raw, marker, identities, version, _, event, _, witness, head = _simulated_initial_observations()
+    assert admission._validate_production_genesis_anchor(
+        raw, marker, identities, version, event, witness, head) is None
+
+
+@pytest.mark.parametrize("change", ["event", "witness", "head", "marker", "identity", "version", "manifest"])
+def test_production_genesis_anchor_rejects_changed_observations(change):
+    raw, marker, identities, version, _, event, _, witness, head = deepcopy(_simulated_initial_observations())
+    if change == "event": event["kind"] = "OTHER"
+    elif change == "witness": witness = witness[:-1]
+    elif change == "head": head = "0" * 64
+    elif change == "marker": marker["ProvisioningStatus"] = ("REG_SZ", "PROVISIONING")
+    elif change == "identity": identities["database_identity"]["volume"] += 1
+    elif change == "version": version = 1
+    elif change == "manifest": raw += b" "
+    with pytest.raises(Blocked, match="SIMULATED_INITIAL_GENESIS_INVALID"):
+        admission._validate_production_genesis_anchor(raw, marker, identities, version, event, witness, head)
+
+
+def _simulated_later_history(state_change=None):
+    raw, marker, identities, version, state, genesis, _, witness, genesis_head = _simulated_initial_observations()
+    encode = lambda value: json.dumps(value, sort_keys=True, separators=(",", ":"),
+                                      ensure_ascii=False, allow_nan=False).encode("utf-8")
+    sha = lambda value: hashlib.sha256(value).hexdigest()
+    state = deepcopy(state)
+    state["authority"]["seq"] = 1
+    state["authority"]["txid"] = "56" * 32
+    if state_change is not None:
+        state_change(state)
+    state_hash = sha(encode(state))
+    event = {"seq": 1, "txid": "56" * 32, "previous": sha(encode(genesis)),
+             "payload": state_hash, "kind": "SYNTHETIC", "utc": "2026-11-11T10:00:02.000000Z",
+             "reservation": None, "reason": None}
+
+    def frame(record, previous):
+        body = {"previous": previous, "record": record}
+        head = sha(encode(body))
+        payload = encode({"body": body, "hash": head})
+        return struct.pack(">I", len(payload)) + payload, head
+
+    prepare, prepare_head = frame({"kind": "PREPARE", "seq": 1, "txid": event["txid"],
+                                   "state_hash": state_hash, "event_hash": sha(encode(event))}, genesis_head)
+    commit, head = frame({"kind": "COMMIT", "seq": 1, "txid": event["txid"],
+                           "prepare": prepare_head}, prepare_head)
+    rows = [(0, encode(genesis).decode(), sha(encode(genesis))),
+            (1, encode(event).decode(), sha(encode(event)))]
+    return [raw, marker, identities, version, state, state_hash, witness + prepare + commit, head, rows]
+
+
+def test_production_history_accepts_linked_supplied_later_records():
+    assert admission._validate_production_history(*_simulated_later_history()) is None
+
+
+def test_production_observations_validate_layout_with_actual_manifest_hash():
+    observations = _simulated_later_history()
+    assert admission._validate_production_observations(*observations) is None
+    assert observations[4]["authority"]["manifest_hash"] == hashlib.sha256(observations[0]).hexdigest()
+
+
+@pytest.mark.parametrize("key,value", [("sid", "S-1-5-21-43"), ("schema", 1),
+                                        ("manifest_hash", "0" * 64), ("installation", "other")])
+def test_production_observations_reject_rehashed_invalid_state(key, value):
+    observations = _simulated_later_history(lambda state: state["authority"].__setitem__(key, value))
+    with pytest.raises(Blocked):
+        admission._validate_production_observations(*observations)
+
+
+@pytest.mark.parametrize("change", ["torn", "head", "state", "event", "sequence", "missing_commit", "genesis"])
+def test_production_history_rejects_uncertain_supplied_records(change):
+    observations = deepcopy(_simulated_later_history())
+    if change == "torn": observations[6] = observations[6][:-1]
+    elif change == "head": observations[7] = "0" * 64
+    elif change == "state": observations[4]["authority"]["seq"] = 2
+    elif change == "event": observations[8][1] = (1, observations[8][1][1] + " ", observations[8][1][2])
+    elif change == "sequence": observations[8][1] = (2, *observations[8][1][1:])
+    elif change == "missing_commit": observations[6] = observations[6][:len(_simulated_initial_observations()[7])]
+    elif change == "genesis": observations[1]["ProvisioningStatus"] = ("REG_SZ", "PROVISIONING")
+    with pytest.raises(Blocked, match="TRANSITION_UNCERTAIN"):
+        admission._validate_production_history(*observations)
+
+
 @pytest.mark.parametrize("change", [
     "missing_marker", "marker_extra", "marker_type", "marker_bool", "provisioning", "digest", "sid",
     "identity", "db_version", "state_schema", "state_protocol", "state_hash", "event", "torn",
@@ -715,12 +798,209 @@ def test_production_has_no_test_parameter_or_runtime_store_access(monkeypatch):
     # P1 cannot become a production launcher even with valid test fixtures.
     with pytest.raises(TypeError):
         Admission.for_production(authority="not accepted")
+    def unavailable():
+        raise windows.WindowsAdmissionError("MARKER_UNAVAILABLE")
+    monkeypatch.setattr(windows, "_observe_registry_marker", unavailable)
     gate = Admission.for_production()
-    with pytest.raises(Blocked, match="PRODUCTION_UNQUALIFIED"):
+    with pytest.raises(Blocked, match="MARKER_UNAVAILABLE"):
         gate.inspect_authority()
     monkeypatch.setattr(windows.os, "name", "posix")
     with pytest.raises(windows.WindowsAdmissionError, match="UNSUPPORTED_PLATFORM"):
         Admission.for_production()
+
+
+@pytest.fixture
+def simulated_production_bootstrap(tmp_path, monkeypatch):
+    """Fresh files only; all registry, identity and security boundaries are mocked."""
+    from scripts import provision_admission as provision
+    sid = "S-1-5-21-16909060"
+    root = tmp_path / "ModelArena" / "Admission" / "v1"
+    registry = {}
+
+    def fresh(path):
+        if registry or path.parents[1].exists():
+            raise windows.WindowsAdmissionError("PROVISION_EXISTING_OR_UNAVAILABLE")
+    def marker_start(_sid):
+        registry["ProvisioningStatus"] = ("REG_SZ", "PROVISIONING")
+    def marker_finish(values, *, ready=False):
+        assert registry["ProvisioningStatus"] == ("REG_SZ", "PROVISIONING")
+        if ready:
+            assert registry == values
+            registry["ProvisioningStatus"] = ("REG_SZ", "READY")
+        else:
+            registry.update(values)
+    def directory(path, _sid, *, leaf=False):
+        path.mkdir()
+    def file(path, _sid, *, writable):
+        path.touch(exist_ok=False)
+    @contextmanager
+    def pins(paths):
+        yield {str(path): windows.FileIdentity(path.stat().st_dev, f"{path.stat().st_ino:032x}")
+               for path in paths}
+    class Mutex:
+        abandoned = False
+        def __init__(self, *_): pass
+        def __enter__(self): return self
+        def __exit__(self, *_): pass
+        def close(self): pass
+    for name, fn in (("_provision_check_fresh", fresh), ("_provision_marker_start", marker_start),
+                     ("_provision_marker_finish", marker_finish), ("_provision_directory", directory),
+                     ("_provision_file", file), ("pinned_paths", pins),
+                     ("_observe_registry_marker", lambda: dict(registry)),
+                     ("_observe_registry_security", lambda _sid: None),
+                     ("_validate_production_security", lambda _paths, _sid: None),
+                     ("production_location", lambda: root)):
+        monkeypatch.setattr(windows, name, fn)
+    monkeypatch.setattr(admission, "pinned_paths", pins)
+    monkeypatch.setattr(admission, "WindowsMutex", Mutex)
+    monkeypatch.setattr(admission, "process_identity", lambda: SimpleNamespace(sid=sid))
+    monkeypatch.setattr(admission, "require_windows", lambda: None)
+    return SimpleNamespace(root=root, sid=sid, registry=registry, provision=provision)
+
+
+def test_simulated_production_bootstrap_genesis_and_later_witness(simulated_production_bootstrap):
+    fixture = simulated_production_bootstrap
+    fixture.provision._bootstrap(fixture.root, fixture.sid)
+    manifest = json.loads((fixture.root / "authority.json").read_bytes())
+    assert (manifest["format"], manifest["protocol_min"], manifest["host_layout"]) == (1, 1, 2)
+    gate = Admission.for_production()
+    assert gate._inspect_production().seq == 0
+    with pytest.raises(Blocked, match="PRODUCTION_UNQUALIFIED"):
+        gate.inspect_authority()
+    database, witness = fixture.root / "state" / "host.sqlite3", fixture.root / "witness" / "transitions.log"
+    with admission._connection(database) as db:
+        state, _, head = admission._load(db)
+        previous = db.execute("SELECT hash FROM events WHERE seq=0").fetchone()[0]
+        state["authority"].update(seq=1, txid="56" * 32)
+        event = admission._event(state, previous, "SYNTHETIC")
+        prepare, _, commit, next_head = admission._records(state, head, event)
+        admission._append(witness, prepare)
+        admission._save(db, state, next_head, event)
+        db.commit()
+        admission._append(witness, commit)
+    assert gate._inspect_production().seq == 1
+    with pytest.raises(Blocked, match="PRODUCTION_UNQUALIFIED"):
+        gate.reserve("initial", None, "", "")
+
+
+def test_simulated_sqlite_probe_removes_only_its_own_files(simulated_production_bootstrap):
+    fixture = simulated_production_bootstrap
+    fixture.provision._bootstrap(fixture.root, fixture.sid)
+    state_dir = fixture.root / "state"
+    before = {path.name: path.read_bytes() for path in state_dir.iterdir() if path.is_file()}
+    fixture.provision._probe(fixture.root)
+    assert before == {path.name: path.read_bytes() for path in state_dir.iterdir() if path.is_file()}
+
+
+def test_simulated_effective_rights_reject_extra_and_unknown(simulated_production_bootstrap):
+    fixture = simulated_production_bootstrap
+    root = fixture.root
+    paths = (root, root / "state", root / "witness", root / "state" / "host.sqlite3",
+             root / "witness" / "transitions.log", root / "authority.json", root.parent, root.parents[1])
+    masks = (0x1200A9, 0x1201BF, 0x1201BF, 0x13019F, 0x13019F, 0x120089, 0x1200A9, 0x1200A9)
+    rights = {"registry_parent": 0x20019, "registry_admission": 0x20019, "marker": 0x20019}
+    rights.update({str(path): mask for path, mask in zip(paths, masks)})
+    fixture.provision._check_effective_rights(paths, rights)
+    rights["marker"] |= 0x2
+    with pytest.raises(windows.WindowsAdmissionError, match="EFFECTIVE_RIGHTS_UNEXPECTED"):
+        fixture.provision._check_effective_rights(paths, rights)
+    del rights["marker"]
+    with pytest.raises(windows.WindowsAdmissionError, match="EFFECTIVE_RIGHTS_UNKNOWN"):
+        fixture.provision._check_effective_rights(paths, rights)
+
+
+@pytest.mark.parametrize("failure", ["missing_marker", "wrong_sid", "missing_store", "missing_manifest",
+                                      "missing_witness", "wrong_identity", "replaced_store", "security", "version", "sidecar",
+                                      "torn_witness", "db_only", "witness_only"])
+def test_simulated_production_reader_refuses_loss_without_repair(simulated_production_bootstrap, monkeypatch, failure):
+    fixture = simulated_production_bootstrap
+    fixture.provision._bootstrap(fixture.root, fixture.sid)
+    database, witness = fixture.root / "state" / "host.sqlite3", fixture.root / "witness" / "transitions.log"
+    if failure == "missing_marker":
+        fixture.registry.clear()
+    elif failure == "wrong_sid":
+        fixture.registry["EnrolledSid"] = ("REG_SZ", "S-1-5-21-43")
+    elif failure == "missing_store":
+        database.unlink()
+    elif failure == "missing_manifest":
+        (fixture.root / "authority.json").unlink()
+    elif failure == "missing_witness":
+        witness.unlink()
+    elif failure == "wrong_identity":
+        fixture.registry["RootFileId"] = ("REG_SZ", "0" * 32)
+    elif failure == "replaced_store":
+        original_pins = admission.pinned_paths
+        @contextmanager
+        def replaced(paths):
+            with original_pins(paths) as ids:
+                identity = ids[str(database)]
+                ids[str(database)] = windows.FileIdentity(identity.volume, "f" * 32)
+                yield ids
+        monkeypatch.setattr(admission, "pinned_paths", replaced)
+    elif failure == "security":
+        def denied(_sid):
+            raise windows.WindowsAdmissionError("MARKER_SECURITY")
+        monkeypatch.setattr(windows, "_observe_registry_security", denied)
+    elif failure == "version":
+        with sqlite3.connect(database) as db:
+            db.execute("PRAGMA user_version=1")
+    elif failure == "sidecar":
+        Path(str(database) + "-journal").write_bytes(b"simulated unfinished transaction")
+    elif failure == "torn_witness":
+        witness.write_bytes(witness.read_bytes()[:-1])
+    elif failure == "db_only":
+        with sqlite3.connect(database) as db:
+            db.execute("DELETE FROM events")
+    else:
+        witness.write_bytes(b"")
+    before = {str(path): path.read_bytes() for path in fixture.root.rglob("*") if path.is_file()}
+    marker_before = dict(fixture.registry)
+    with pytest.raises(Blocked):
+        Admission.for_production()._inspect_production()
+    assert before == {str(path): path.read_bytes() for path in fixture.root.rglob("*") if path.is_file()}
+    assert fixture.registry == marker_before
+
+
+def test_simulated_bootstrap_interruption_and_rerun_preserve_evidence(simulated_production_bootstrap, monkeypatch):
+    fixture = simulated_production_bootstrap
+    def interrupted(*_args, **_kwargs):
+        raise OSError("simulated interruption")
+    monkeypatch.setattr(windows, "_provision_file", interrupted)
+    with pytest.raises(OSError, match="simulated interruption"):
+        fixture.provision._bootstrap(fixture.root, fixture.sid)
+    assert fixture.registry == {"ProvisioningStatus": ("REG_SZ", "PROVISIONING")}
+    before = sorted(str(path.relative_to(fixture.root)) for path in fixture.root.rglob("*"))
+    with pytest.raises(windows.WindowsAdmissionError, match="PROVISION_EXISTING_OR_UNAVAILABLE"):
+        fixture.provision._bootstrap(fixture.root, fixture.sid)
+    assert before == sorted(str(path.relative_to(fixture.root)) for path in fixture.root.rglob("*"))
+
+
+def test_simulated_bootstrap_validation_failure_never_publishes_ready(simulated_production_bootstrap, monkeypatch):
+    fixture = simulated_production_bootstrap
+    calls = []
+    def security(_paths, _sid):
+        calls.append(1)
+        if len(calls) == 2:
+            raise windows.WindowsAdmissionError("PATH_SECURITY")
+    monkeypatch.setattr(windows, "_validate_production_security", security)
+    with pytest.raises(windows.WindowsAdmissionError, match="PATH_SECURITY"):
+        fixture.provision._bootstrap(fixture.root, fixture.sid)
+    assert fixture.registry["ProvisioningStatus"] == ("REG_SZ", "PROVISIONING")
+    before = {str(path): path.read_bytes() for path in fixture.root.rglob("*") if path.is_file()}
+    with pytest.raises(windows.WindowsAdmissionError, match="PROVISION_EXISTING_OR_UNAVAILABLE"):
+        fixture.provision._bootstrap(fixture.root, fixture.sid)
+    assert before == {str(path): path.read_bytes() for path in fixture.root.rglob("*") if path.is_file()}
+
+
+def test_simulated_completed_bootstrap_rejects_rerun(simulated_production_bootstrap):
+    fixture = simulated_production_bootstrap
+    fixture.provision._bootstrap(fixture.root, fixture.sid)
+    before = {str(path): path.read_bytes() for path in fixture.root.rglob("*") if path.is_file()}
+    marker = dict(fixture.registry)
+    with pytest.raises(windows.WindowsAdmissionError, match="PROVISION_EXISTING_OR_UNAVAILABLE"):
+        fixture.provision._bootstrap(fixture.root, fixture.sid)
+    assert fixture.registry == marker
+    assert before == {str(path): path.read_bytes() for path in fixture.root.rglob("*") if path.is_file()}
 
 
 def test_test_factory_refuses_existing_or_non_temporary_authority(setup):
