@@ -1,5 +1,11 @@
 # Validation evidence
 
+## G3-1a.4 acceptance — 2026-11-13
+
+Owner supplied independent Sol XHigh verdict **G3-1a.4 ACCEPT** at `75ee9252c4751c226f2495ec9be9ff7fdc32e725` (`g3-1a4-pre-review`), all seven criteria met with no findings; reviewer stated they did not author the implementation. Full verdict: `C:/Users/Reshandy Taftazani A/Documents/ModelArena-Evidence/G3/sol-owner-supplied-g3-1a4-accept-20261113.txt`.
+
+Owner evidence: `C:/Users/Reshandy Taftazani A/Documents/ModelArena-Evidence/G3/runs/20261113-165501-91deb7`; two sequential invocations passed 180/102, total 282, zero failures/errors/skips, including all 125 named cases and 52 new parser cases. Sol verified 19 indexed hashes, minimum sampled RAM 6,105,784,320 bytes, matching fourteen-file home inventories and clear saved process/listener snapshots. Records provide sampled/boundary assurance; TEMP fixture data is outside hash coverage. Acceptance covers the approved synthetic subset only; actual descriptor acquisition/compatibility, effective rights, provisioning, filesystem ACLs, SQLite sidecars and production qualification remain outside scope. Earlier prepared status below is historical. No tests or runtime operations were run in this documentation session. Prior acceptances remain; whole G3-1a/later gates unaccepted; G3 frozen/BLOCKED; production PRODUCTION_UNQUALIFIED.
+
 ## G3-1a.4 implementation prepared — 2026-11-13
 
 Prepared an unwired parser for the approved bounded synthetic self-relative descriptor subset and independent synthetic vectors; it invokes the unchanged simulated DACL policy before return. No real registry, security API, ACL, token or authority access. Both owner-run suites are **NOT RUN**; independent Sol XHigh implementation review remains pending. Prior acceptances remain; G3 frozen/BLOCKED; production PRODUCTION_UNQUALIFIED.
