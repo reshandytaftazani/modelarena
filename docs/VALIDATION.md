@@ -1,5 +1,11 @@
 # Validation evidence
 
+## G3-1a.5 acceptance — 2026-11-13
+
+Owner supplied independent Sol XHigh verdict **G3-1a.5 ACCEPT** at `e98eb68692ccd37cb13930b8b6e9ca787fdccdf1` (`g3-1a5-pre-review`), all five criteria met with no findings; reviewer stated they did not author the implementation. Full verdict: `C:/Users/Reshandy Taftazani A/Documents/ModelArena-Evidence/G3/sol-owner-supplied-g3-1a5-accept-20261113.txt`.
+
+Owner evidence: `C:/Users/Reshandy Taftazani A/Documents/ModelArena-Evidence/G3/runs/20261113-171355-74ec03`; two sequential invocations passed 181/102, total 283, zero failures/errors/skips, including all 126 named cases. Native in-memory conversion produced 112 preserved bytes (SHA-256 `01a4428f00fe6f0705f42d7a57a0fbf3831c809864f84902b5b58364367649cd`), accepted by the unchanged parser. Sol verified 19 indexed hashes, minimum sampled RAM 7,151,960,064 bytes, matching fourteen-file home inventories and clear saved process/listener snapshots. Acceptance covers this generated fixture on the tested Windows environment only, not existing-object acquisition, effective access, provisioning or general compatibility. Operational assurance remains sampled/boundary evidence; TEMP fixtures are outside hash coverage. Earlier prepared status below is historical. No tests or native APIs were run in this documentation session. Prior acceptances remain; whole G3-1a/later gates unaccepted; G3 frozen/BLOCKED; production PRODUCTION_UNQUALIFIED.
+
 ## G3-1a.5 implementation prepared — 2026-11-13
 
 Prepared one native Windows in-memory SDDL compatibility test using a fixed synthetic SID, bounded descriptor copy and allocation cleanup. No native conversion, tests, real authority access or production changes were performed in this session. Both owner-run suites are **NOT RUN**; independent Sol XHigh review remains pending. Prior acceptances remain; G3 frozen/BLOCKED; production PRODUCTION_UNQUALIFIED.
