@@ -8,6 +8,7 @@ from dataclasses import dataclass
 import os
 from pathlib import Path
 import re
+import struct
 import threading
 from typing import Iterator
 
@@ -49,6 +50,62 @@ def _validate_simulated_registry_dacl(observation: dict, enrolled_sid: str) -> N
         seen.add(ace["sid"])
     if seen != set(expected):
         raise WindowsAdmissionError("SIMULATED_REGISTRY_DACL_INVALID")
+
+
+def _parse_simulated_registry_descriptor(data: bytes, enrolled_sid: str) -> dict:
+    """Parse only the approved synthetic subset; never inspect a Windows object."""
+    def invalid() -> None:
+        raise WindowsAdmissionError("SIMULATED_DESCRIPTOR_INVALID")
+
+    if type(data) is not bytes or not 20 <= len(data) <= 1024:
+        invalid()
+    revision, reserved, control, owner_offset, group_offset, sacl_offset, dacl_offset = struct.unpack_from(
+        "<BBHIIII", data)
+    if (revision != 1 or reserved != 0 or control != 0x9004 or group_offset != 0 or sacl_offset != 0
+            or owner_offset < 20 or dacl_offset < 20 or owner_offset % 4 or dacl_offset % 4):
+        invalid()
+
+    def sid_at(offset: int, limit: int) -> tuple[str, int]:
+        if offset < 20 or offset + 8 > limit:
+            invalid()
+        revision, count = data[offset], data[offset + 1]
+        end = offset + 8 + 4 * count
+        if revision != 1 or count > 15 or end > limit:
+            invalid()
+        authority = int.from_bytes(data[offset + 2:offset + 8], "big")
+        if authority >= 2**32:
+            invalid()
+        values = [int.from_bytes(data[pos:pos + 4], "little") for pos in range(offset + 8, end, 4)]
+        return "S-1-" + str(authority) + "".join("-" + str(value) for value in values), end
+
+    owner, owner_end = sid_at(owner_offset, len(data))
+    if dacl_offset + 8 > len(data):
+        invalid()
+    acl_revision, sbz1, acl_size, ace_count, sbz2 = struct.unpack_from("<BBHHH", data, dacl_offset)
+    acl_end = dacl_offset + acl_size
+    if (acl_revision != 2 or sbz1 != 0 or sbz2 != 0 or ace_count != 3
+            or acl_size < 8 or acl_end > len(data)):
+        invalid()
+    aces = []
+    position = dacl_offset + 8
+    for _ in range(ace_count):
+        if position % 4 or position + 8 > acl_end:
+            invalid()
+        ace_type, flags, ace_size, mask = struct.unpack_from("<BBHI", data, position)
+        ace_end = position + ace_size
+        if ace_type != 0 or flags != 0 or ace_size < 16 or ace_size % 4 or ace_end > acl_end:
+            invalid()
+        sid, sid_end = sid_at(position + 8, ace_end)
+        if sid_end != ace_end:
+            invalid()
+        aces.append({"type": "allow", "flags": flags, "sid": sid, "mask": mask})
+        position = ace_end
+    if position != acl_end or not ((owner_offset == 20 and owner_end == dacl_offset and acl_end == len(data))
+                                   or (dacl_offset == 20 and acl_end == owner_offset and owner_end == len(data))):
+        invalid()
+    observation = {"owner": owner, "dacl_present": True, "dacl_protected": True, "aces": aces}
+    _validate_simulated_registry_dacl(observation, enrolled_sid)
+    return observation
 
 
 def _observe_registry_marker() -> dict[str, tuple[str, str | int]]:
