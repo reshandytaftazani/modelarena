@@ -1,6 +1,12 @@
 # Validation evidence
 
-## G3-1a remaining Packages A/B — candidate preparation, 2026-11-13
+## G3-1a acceptance — 2026-11-14
+
+Independent Sol Medium accepted bootstrap and storage qualification on the tested Windows host and SID `S-1-5-21-2702275409-4066933017-719028869-1001`, at code `22c651a46c094a55feb417754c35a410fefe62b6` (`g3-1a-ab-pre-review`), with no findings. The owner ran 599 A/B tests and C1–C3; 25 A/B and 15 C indexed artifacts were verified. Two earlier C2 blocks remain preserved and neither reached provisioning. C3 validated READY, identities, effective rights, genesis and one disposable SQLite sidecar probe. [Full verdict](<C:/Users/Reshandy Taftazani A/Documents/ModelArena-Evidence/G3/orchestration-20261113T104736Z/g3-1a-accept-sol-medium-20261114.txt>); [evidence root](<C:/Users/Reshandy Taftazani A/Documents/ModelArena-Evidence/G3/orchestration-20261113T104736Z>).
+
+Evidence is sampled or observed at command boundaries; TEMP fixtures and C cache/lock files are outside indexes, and the ProgramData ancestor identity is the prior C2 observation. Power-loss durability and coordinated-rollback detection are not established; the no-restore/requalification rule remains. G3-1b enrollment, boot/interval and launcher qualification, production work admission, G3 and recovery remain unaccepted; production remains PRODUCTION_UNQUALIFIED, collector refusal and D21-W unchanged.
+
+## G3-1a remaining Packages A/B — candidate preparation, 2026-11-13 (historical)
 
 Prepared existing-only production observations, witnessed-history validation, fresh-only provisioning, simulated fixtures and numbered Package C instructions. The owner approved the additional launcher-test file solely for subprocess observation mocks; the earlier partial status is historical. Tests and native/authority operations were not run. Owner-run verification and independent review remain pending; Package C execution is unauthorized. G3-1a is not accepted; G3 remains frozen/BLOCKED and production PRODUCTION_UNQUALIFIED.
 
