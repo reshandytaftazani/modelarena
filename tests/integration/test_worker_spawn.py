@@ -216,35 +216,19 @@ def test_crashed_collector_reservation_blocks_supervisor_even_if_lock_missing(tm
 
 
 def test_collector_release_rejects_changed_identity_and_retains_evidence(tmp_path):
-    from apps.api.workers.admission import Blocked
-    from tests.admission_support import context, state
-    ctx = context(tmp_path, "full")
-    ctx.prepare_self()
-    repo, lock = ctx.repository, ctx.lock
-    token, pid, created = ctx.owner.reservation, os.getpid(), ctx.collector_created
-    identity = json.loads(lock.read_text())
-    assert (identity["admission_token"], identity["pid"], identity["process_created"]) == (token, pid, created)
-    with sqlite3.connect(repo.path) as db:
-        assert db.execute("SELECT token,pid,process_created FROM collector_admission").fetchone() == (token, pid, created)
-    observed = []
-    original_trace = sys.gettrace()
-    def trace(frame, event, arg):
-        if frame.f_code is type(repo).release_collector.__wrapped__.__code__ and event == "exception":
-            observed.append(arg[1])
-        return trace
-    try:
-        sys.settrace(trace)
-        with pytest.raises(Blocked, match="^AUTHORITY_UNAVAILABLE$"):
-            repo.release_collector(lock, token, pid, created + 1)
-    finally:
-        sys.settrace(original_trace)
-    assert any(type(exc) is ConflictError and str(exc) == "Collector admission ownership is unknown" for exc in observed)
+    import psutil
+    repo = JobRepository(tmp_path / "metadata.sqlite3")
+    folder = tmp_path / "benchmarks"
+    folder.mkdir()
+    lock = folder / "full.lock"
+    created = psutil.Process().create_time()
+    repo.reserve_collector(lock, "owner", os.getpid(), created)
+    with pytest.raises(ConflictError, match="Collector admission ownership is unknown"):
+        repo.release_collector(lock, "owner", os.getpid(), created + 1)
     assert lock.exists()
-    assert json.loads(lock.read_text()) == identity
     with sqlite3.connect(repo.path) as db:
-        assert db.execute("SELECT token,pid,process_created FROM collector_admission").fetchone() == (token, pid, created)
-    assert any(op["kind"] == "release_collector" and op["target"] == token and op["status"] == "intent"
-               for op in state(ctx.gate)["operations"])
+        assert db.execute("SELECT token,pid,process_created FROM collector_admission").fetchone() == (
+            "owner", os.getpid(), created)
 
 
 def test_inaccessible_collector_lock_blocks_supervisor(tmp_path, monkeypatch):
@@ -264,6 +248,7 @@ def test_inaccessible_collector_lock_blocks_supervisor(tmp_path, monkeypatch):
 
 
 def test_v6_upgrade_preserves_jobs_and_adds_collector_reservation(tmp_path):
+    from apps.api.database.schema import SCHEMA_VERSION
     path = tmp_path / "metadata.sqlite3"
     repo = JobRepository(path)
     job = _queued_job(repo, tmp_path)
@@ -273,7 +258,7 @@ def test_v6_upgrade_preserves_jobs_and_adds_collector_reservation(tmp_path):
     upgraded = JobRepository(path)
     assert upgraded.get_job(job.job_id).state == "queued"
     with sqlite3.connect(path) as db:
-        assert db.execute("PRAGMA user_version").fetchone()[0] == 7
+        assert db.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION
         assert db.execute("SELECT count(*) FROM collector_admission").fetchone()[0] == 0
 
 

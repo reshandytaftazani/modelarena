@@ -1,8 +1,7 @@
-# Local planning documents (preserve local copies)
+# Local planning & archived historical documents (preserve local copies)
 /START_HERE.md
 /docs/ARCHITECTURE.md
-/docs/IMPLEMENTATION_PLAN.md
-/docs/EXECUTION_PLAYBOOK.md
+/docs/archive/
 
 # Secrets and machine-specific environment settings
 .env
@@ -31,6 +30,8 @@ htmlcov/
 *.egg-info/
 .sdd-workspace/
 /graphify-out/
+.impeccable/
+/.freebuff/
 
 # Frontend dependencies and build/test output
 node_modules/

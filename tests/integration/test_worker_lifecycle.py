@@ -230,6 +230,7 @@ def test_generation_fence_rejects_old_owner_even_if_token_is_reused(tmp_path):
 
 
 def test_version_one_metadata_migrates_without_losing_queued_jobs(tmp_path):
+    from apps.api.database.schema import SCHEMA_VERSION
     repo = JobRepository(tmp_path / "jobs.sqlite3")
     job = _queued_job(repo, tmp_path)
     with sqlite3.connect(repo.path) as db:
@@ -239,7 +240,7 @@ def test_version_one_metadata_migrates_without_losing_queued_jobs(tmp_path):
     assert migrated.get_job(job.job_id).state == "queued"
     assert _supervisor(migrated).run_once().state == "completed"
     with sqlite3.connect(repo.path) as db:
-        assert db.execute("PRAGMA user_version").fetchone()[0] == 7
+        assert db.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION
 
 
 def native_fit_child(job_id, attempt_id, limits, workload, options, messages, cancel_event, start_event):

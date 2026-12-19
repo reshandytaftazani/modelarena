@@ -295,11 +295,12 @@ def test_changed_frozen_candidate_is_rejected_before_evaluation_start(reservatio
 
 def test_version_five_store_gets_authorization_table(tmp_path):
     from apps.api.database.repository import JobRepository
+    from apps.api.database.schema import SCHEMA_VERSION
     repo = JobRepository(tmp_path / "metadata.sqlite3")
     with repo._transaction() as db:
         db.execute("DROP TABLE evaluation_authorizations")
         db.execute("PRAGMA user_version=5")
     reopened = JobRepository(repo.path)
     with reopened._connection() as db:
-        assert db.execute("PRAGMA user_version").fetchone()[0] == 7
+        assert db.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION
         assert db.execute("SELECT count(*) FROM evaluation_authorizations").fetchone()[0] == 0

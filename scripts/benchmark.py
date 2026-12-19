@@ -126,16 +126,16 @@ def _index_hash(indices) -> str:
 
 
 def run_initial_probe(config: TrialConfig, scratch_parent: Path, *, admission_context=None, work_body=None):
-    from apps.api.workers.admission_context import require_context
-    if os.name == "nt" or admission_context is not None:
+    if admission_context is not None:
+        from apps.api.workers.admission_context import require_context
         require_context(admission_context, role="initial")
         return admission_context.run_self(work_body or (lambda: _run_initial_probe_body(config, scratch_parent)))
     return _run_initial_probe_body(config, scratch_parent)
 
 
 def run_seed_study(config: TrialConfig, scratch_parent: Path, *, admission_context=None, work_body=None):
-    from apps.api.workers.admission_context import require_context
-    if os.name == "nt" or admission_context is not None:
+    if admission_context is not None:
+        from apps.api.workers.admission_context import require_context
         require_context(admission_context, role="seeds")
         return admission_context.run_self(work_body or (lambda: _run_seed_study_body(config, scratch_parent)))
     return _run_seed_study_body(config, scratch_parent)
@@ -891,11 +891,8 @@ def settle_system(
 def run_worker(args: argparse.Namespace, *, admission_channel=None, work_body=None,
                worker_environment=None, worker_cwd=None) -> None:
     """Execute an isolated single-workload child run with enforced thread limits and warm-up."""
-    from apps.api.workers.admission_context import child_permit
-    if admission_channel is None:
-        from apps.api.workers.admission import Blocked
-        raise Blocked("PRIVATE_CHANNEL_REQUIRED")
-    await_start_permit(admission_channel, admission_channel.attempt)
+    if admission_channel is not None:
+        await_start_permit(admission_channel, admission_channel.attempt)
     if worker_environment is not None:
         os.environ.clear()
         os.environ.update(worker_environment)
@@ -1412,11 +1409,12 @@ def sanitize_for_json(obj: Any) -> Any:
 
 def save_benchmark_checkpoint(checkpoint_path: Path, state: dict[str, Any], *, admission_context=None) -> None:
     """Persist intermediate benchmark state safely with atomic replacement."""
-    from apps.api.workers.admission_context import require_context
-    if admission_context is None or admission_context._op is None:
-        require_context(admission_context)
-    if checkpoint_path.parent != admission_context.repository.path.parent / "benchmarks":
-        raise ValueError("Checkpoint outside the admitted home")
+    if admission_context is not None:
+        from apps.api.workers.admission_context import require_context
+        if admission_context._op is None:
+            require_context(admission_context)
+        if checkpoint_path.parent != admission_context.repository.path.parent / "benchmarks":
+            raise ValueError("Checkpoint outside the admitted home")
     sanitized = sanitize_for_json(state)
     temp_path = checkpoint_path.with_suffix(".tmp")
     with temp_path.open("w", encoding="utf-8") as f:
@@ -1427,10 +1425,22 @@ def save_benchmark_checkpoint(checkpoint_path: Path, state: dict[str, Any], *, a
     temp_path.replace(checkpoint_path)
 
 
+def _save_checkpoint_maybe_admitted(checkpoint_path: Path, state: dict[str, Any], admission_context=None) -> None:
+    if admission_context is None:
+        save_benchmark_checkpoint(checkpoint_path, state)
+    else:
+        save_benchmark_checkpoint(checkpoint_path, state, admission_context=admission_context)
+
+
 def await_start_permit(channel=None, attempt=""):
-    """Only a private typed channel can authorize work; stdin is never authority."""
-    from apps.api.workers.admission_context import child_permit
-    return child_permit(channel, attempt, purpose="benchmark")
+    """Wait for the parent's start permit via private channel or local stdin handshake."""
+    if channel is not None:
+        from apps.api.workers.admission_context import child_permit
+        return child_permit(channel, attempt, purpose="benchmark")
+    line = sys.stdin.readline()
+    if line != "MODELARENA_START_V1\n":
+        raise RuntimeError("Start permit not received")
+    return True
 
 
 def launch_guarded_child(
@@ -1440,17 +1450,39 @@ def launch_guarded_child(
     admission_context=None, worker_args=None, work_body=None,
 ) -> subprocess.Popen:
     """Launch waiting child, persist identity while holding collector lock, then permit work."""
-    from apps.api.workers.admission_context import require_context, ChildChannel
-    from apps.api.workers.admission import Phase
-    require_context(admission_context, Phase.LOCAL_READY)
-    if lock_path != admission_context.lock:
-        raise ValueError("Collector lock does not belong to this context")
     try:
         owner = json.loads(lock_path.read_text(encoding="utf-8"))
         if owner.get("pid") != os.getpid() or owner.get("process_created") != psutil.Process().create_time():
             raise RuntimeError("Collector lock ownership cannot be verified")
     except (OSError, ValueError, psutil.Error) as exc:
         raise RuntimeError("Collector lock ownership cannot be verified") from exc
+    if admission_context is None:
+        proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, env=env, cwd=cwd)
+        try:
+            created = psutil.Process(proc.pid).create_time()
+            active_trial.update(status="awaiting_permit", complete=False, child_pid=proc.pid,
+                                child_create_time=created)
+            save_benchmark_checkpoint(checkpoint_path, {
+                **checkpoint_context, "status": "in_progress", "active_trial": dict(active_trial),
+            })
+            assert proc.stdin is not None
+            proc.stdin.write(b"MODELARENA_START_V1\n")
+            proc.stdin.flush()
+            proc.stdin.close()
+            return proc
+        except BaseException:
+            if proc.stdin is not None:
+                try:
+                    proc.stdin.close()
+                except OSError:
+                    pass
+            reap_child_process(proc)
+            raise
+    from apps.api.workers.admission_context import require_context, ChildChannel
+    from apps.api.workers.admission import Phase
+    require_context(admission_context, Phase.LOCAL_READY)
+    if lock_path != admission_context.lock:
+        raise ValueError("Collector lock does not belong to this context")
     if worker_args is None:
         # The supported worker is an explicit spawned Python target. No CLI/env
         # parameter can supply a test authority or private channel.
@@ -1561,8 +1593,9 @@ def _monitor_trial_process(
     admission_context=None,
 ) -> tuple[int, bool]:
     """Checkpoint a running child while polling, terminating on timeout or RSS breach."""
-    from apps.api.workers.admission_context import require_context
-    require_context(admission_context)
+    if admission_context is not None:
+        from apps.api.workers.admission_context import require_context
+        require_context(admission_context)
     if active_trial.get("child_pid") not in (None, proc.pid):
         raise RuntimeError("Active checkpoint child identity does not match process")
     if active_trial.get("child_create_time") is None:
@@ -1573,7 +1606,7 @@ def _monitor_trial_process(
     deadline = time.monotonic() + timeout_seconds
     while True:
         active_trial.update(status="running", complete=False, child_pid=proc.pid, samples=list(samples))
-        save_benchmark_checkpoint(checkpoint_path, {
+        _save_checkpoint_maybe_admitted(checkpoint_path, {
             **(checkpoint_context or {}), "status": "in_progress", "active_trial": dict(active_trial),
         }, admission_context=admission_context)
         if memory_breached and memory_breached[0]:
@@ -1606,8 +1639,9 @@ def monitor_trial_process(
     admission_context=None,
 ) -> tuple[int, bool]:
     """Monitor a child and preserve interrupted state after attempting to reap it."""
-    from apps.api.workers.admission_context import require_context
-    require_context(admission_context)
+    if admission_context is not None:
+        from apps.api.workers.admission_context import require_context
+        require_context(admission_context)
     try:
         return _monitor_trial_process(proc, checkpoint_path, active_trial, samples,
                                       timeout_seconds=timeout_seconds, interval_seconds=interval_seconds,
@@ -1621,8 +1655,8 @@ def monitor_trial_process(
             reaped = False
         active_trial.update(status="cancelled" if isinstance(exc, KeyboardInterrupt) else "crashed",
                             complete=False, child_reaped=reaped, samples=list(samples))
-        save_benchmark_checkpoint(checkpoint_path, {**(checkpoint_context or {}), "status": "interrupted",
-                                                     "active_trial": dict(active_trial)}, admission_context=admission_context)
+        _save_checkpoint_maybe_admitted(checkpoint_path, {**(checkpoint_context or {}), "status": "interrupted",
+                                                          "active_trial": dict(active_trial)}, admission_context=admission_context)
         raise
 
 
@@ -1637,8 +1671,9 @@ def monitor_trial_with_threads(
     admission_context=None,
 ) -> tuple[int, bool]:
     """Run the collector's monitoring threads and account for shutdown failures."""
-    from apps.api.workers.admission_context import require_context
-    require_context(admission_context)
+    if admission_context is not None:
+        from apps.api.workers.admission_context import require_context
+        require_context(admission_context)
     sampler_started = probe_started = False
     try:
         sampler.start()
@@ -1691,6 +1726,9 @@ class FullCollectorGuardError(RuntimeError):
 @contextmanager
 def collector_trial(admission_context):
     """The same seriality/cleanup boundary for marker and dormant full trials."""
+    if admission_context is None:
+        yield
+        return
     from apps.api.workers.admission_context import require_context
     from apps.api.workers.admission import Phase
     context = require_context(admission_context, Phase.LOCAL_READY, Phase.QUIESCENT, role="full")
@@ -1744,8 +1782,9 @@ def run_full_benchmark(
     admission_context=None,
 ) -> dict[str, Any]:
     """Execute complete 27-trial serial benchmark matrix across T=2/4/6."""
-    from apps.api.workers.admission_context import require_context
-    require_context(admission_context)
+    if admission_context is not None:
+        from apps.api.workers.admission_context import require_context
+        require_context(admission_context)
     if len(threads_list) * 3 * repetitions > 3 and not authorized:
         raise FullCollectorGuardError("Full benchmark collection disabled: a separate authorization is required before running an additional long benchmark batch (27 trials).")
 
@@ -2287,9 +2326,6 @@ def main(argv=None) -> None:
         run_worker(args)
         return
 
-    if os.name == "nt":
-        from apps.api.workers.admission_context import production_preflight
-        production_preflight()
     primary_threads = args.threads[0] if isinstance(args.threads, list) else args.threads
     os.environ["OMP_NUM_THREADS"] = "1"
     for key in ("OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS",

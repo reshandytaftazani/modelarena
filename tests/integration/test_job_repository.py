@@ -34,12 +34,13 @@ def setup(tmp_path):
 
 
 def test_metadata_and_jobs_survive_reopen_without_raw_records(setup):
+    from apps.api.database.schema import SCHEMA_VERSION
     repo, prepared = setup
     job = repo.enqueue_cv(prepared.experiment_id, "request-1")
     reopened = JobRepository(repo.path)
     assert reopened.get_job(job.job_id) == job
     with sqlite3.connect(repo.path) as db:
-        assert db.execute("PRAGMA user_version").fetchone()[0] == 7
+        assert db.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION
         assert db.execute("PRAGMA journal_mode").fetchone()[0] == "wal"
         assert db.execute("SELECT count(*) FROM datasets").fetchone()[0] == 1
         saved = json.loads(db.execute("SELECT config_json FROM configurations").fetchone()[0])

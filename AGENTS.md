@@ -1,70 +1,73 @@
-# Codex instructions — ModelArena
+# Agent Instructions — ModelArena
 
 ## Order of authority
 
-1. `docs/PROJECT_[SPEC.md](http://SPEC.md)` — product requirements. Read it completely before proposing work.
-2. `docs/IMPLEMENTATION_[PLAN.md](http://PLAN.md)` — the CURRENT STATUS block at the top, then the current day's tasks. Dated owner decisions override older text; superseded text is marked historical.
-3. `docs/[ARCHITECTURE.md](http://ARCHITECTURE.md)`, then this file. If sources conflict or are unclear, stop, name the conflict and propose a decision. Never silently pick a side and never discard a P0 requirement.
+1. `docs/PROJECT_SPEC.md` — product requirements and P0 Definition of Done.
+2. `docs/IMPLEMENTATION_PLAN.md` — `CURRENT STATUS` at the top, Decision Log, and the remaining ordered tasks. Dated owner decisions override older text.
+3. `docs/ARCHITECTURE.md` — module boundaries, leakage rules, and worker/finalization contracts.
+4. This file (`AGENTS.md`).
 
-## Current phase
+If sources conflict or are unclear, stop, name the conflict, and ask the owner. Never discard a P0 requirement silently.
 
-Planning is finished and implementation is approved and in progress. Work only on the task(s) the owner names, taken from the plan. Do not start later days, later gates or P2 work early, and do not reorder the schedule.
+## Current phase & scope
+
+- Core ML, backend API/worker, frontend dashboard, finalization, and complete deletion (Days 1–20 and Days 22–25) are complete.
+- **Retired subsystem (do not touch or expand):** OS-level Windows Host Admission (`apps/api/workers/admission*.py`, `scripts/provision_admission.py`, `tests/legacy_admission/`, `docs/archive/`, branch `archive/g3-admission`). Per the 2026-12-19 owner decision, ModelArena uses **Light G3** (local SQLite/file locking for single-user execution) and focuses straight on finishing **Light G3 → Day 26 → Day 27 → Day 28 (G4)**.
+- Work on one task at a time in the order listed in `docs/IMPLEMENTATION_PLAN.md`. Do not start P1/P2 stretch items before G4 passes.
+
+## Workflow (keep it straight and simple)
+
+1. Read `docs/IMPLEMENTATION_PLAN.md` (`CURRENT STATUS` + your task) and the relevant code.
+2. Check `git branch --show-current` and `git status --short`.
+3. State your task ID, target files, and acceptance test before editing.
+4. Implement the smallest clean change with behavioral tests (RED/GREEN).
+5. Run the owning tests yourself and report raw results honestly.
+6. Update the task checkbox and `CURRENT STATUS` in `docs/IMPLEMENTATION_PLAN.md`, plus a short dated entry in `docs/VALIDATION.md`.
 
 ## Scope discipline (anti-drift, anti-overengineering)
 
-- Before the first edit, state in three lines: the task id, the files you will touch, and its acceptance test. If a file outside the task's listed paths needs to change, ask first.
-- Make the smallest change that satisfies the acceptance test or the finding. When two solutions are both correct, choose the one with the smaller diff.
-- Do not add features, flags, configuration, abstractions, dependencies, retries, extra logging, recovery paths or "hardening" unless a failing test or a P0/P1 requirement demands it. No refactors, renames or formatting sweeps.
+- Make the smallest change that satisfies the acceptance test or P0 requirement. When two solutions are both correct, pick the smaller diff.
+- Do not add features, flags, abstractions, dependencies, retries, or new subsystems unless a failing test or P0 requirement demands it.
 - Prefer the standard library and existing helpers over new modules or classes.
-- A problem outside the current task gets one line labelled `OUT-OF-SCOPE` in your report. Do not fix it.
-- Do not reopen decisions already recorded in the plan's decision log or in a dated owner decision.
+- Note any issue outside the current task as one `OUT-OF-SCOPE` line; do not fix it unasked.
+- Do not reopen decisions already recorded in the Decision Log.
 
 ## Stop and ask
 
-Stop and ask the owner, instead of continuing, when any of these happens:
-
-- a task exceeds its estimate by 50%;
+Stop and ask the owner when:
 - the same test still fails after two genuinely different fix attempts;
-- the fix needs a change to a design, protocol, public interface or the plan;
-- the work seems to need a new subsystem or more than five files outside the task's list. Report what you tried, the evidence, the options with their cost, and one recommendation. A decision is worth more than more code.
-
-## Review loops
-
-- Fixing review findings works from a closed list. New concerns become `OUT-OF-SCOPE` notes for the next review, not new blocking requirements.
-- Do not grow an evidence or test matrix beyond what the finding needs.
-- Prove a safety property at the boundary the owner approved. Document what lies outside that boundary instead of building enforcement for every conceivable bypass.
+- a fix requires changing a P0 requirement, public API contract, or recorded owner decision;
+- the work appears to need a new subsystem or >5 files outside the task's scope.
 
 ## Verification honesty
 
-Do not claim a task passed, finished or is accepted without test output from this session. Say "not run" when it was not run. Show failures with their full output. Never edit a test to make it pass unless it is provably wrong, and then show the proof.
+- Never claim a task passed, finished, or is accepted without fresh test output from this session.
+- Say "not run" when not run. Show failures with full output.
+- Never weaken or edit a test to make it pass unless it is provably stale/wrong, and explain why.
 
 ## Git and file safety
 
-- Never run `git restore`, `checkout`, `reset`, `stash`, `clean`, `rebase`, a force push, or delete files or branches unless the owner explicitly asks.
+- Never run `git restore`, `checkout`, `reset`, `stash`, `clean`, `rebase`, force push, or delete files/branches unless the owner explicitly asks.
 - Do not commit or push unless asked.
-- Before the first edit, report `git branch --show-current` and `git status --short`. After editing, show `git diff --stat`.
-- Edit files in place. Never rewrite a file from memory. If expected content is missing, stop and report.
-
-## Docs hygiene
-
-Record status in one place: the CURRENT STATUS block in `IMPLEMENTATION_[PLAN.md](http://PLAN.md)` plus a short dated entry in `docs/[VALIDATION.md](http://VALIDATION.md)`. Update the existing block instead of adding new banners, and mark replaced text as historical. Do not create new documents unless asked. Keep entries short and do not restate earlier entries.
+- Edit files in place and show `git diff --stat` when done.
 
 ## Technical priorities
 
-1. No test-set leakage, including preprocessing, tuning and MLP early stopping.
-2. Reproducible, audited experiments and clear metrics.
-3. CPU-friendly resource bounds and failure recovery.
-4. Correct tests before polish.
-5. Minimal complexity and no paid AI provider dependencies.
+1. **No test-set leakage** — fold-local preprocessing, tuning, and MLP early stopping; holdout untouched until one-time finalization.
+2. **Reproducible, audited experiments** — deterministic seeds, persisted split/fold identities, clear metrics and null reasons.
+3. **CPU-friendly local execution** — single active training job, bounded threads/RAM, clean cancellation and failure recovery.
+4. **Correct tests before polish.**
+5. **Minimal complexity** — no paid AI/cloud dependencies, no untrusted serialized model loading, no user data or artifacts in Git.
 
-## Engineering rules
+## Standard commands (Windows PowerShell)
 
-Use typed interfaces, deterministic seeds where supported, dependency locking, meaningful logging, unit/integration tests and concise docs. Never run training on the FastAPI request thread. Never load untrusted serialized models. Never introduce cloud or paid LLM requirements. Keep user data and artifacts out of Git.
+Run heavy test suites one at a time (never in parallel) to respect the 4 GiB system RAM headroom:
 
-## Commands (Windows)
-
-Run tests with `uv run --locked --no-sync pytest ...`, one suite at a time, never in parallel.
-
-## If asked to plan
-
-Only then: write `docs/[ARCHITECTURE.md](http://ARCHITECTURE.md)` and `docs/IMPLEMENTATION_[PLAN.md](http://PLAN.md)` (28-day schedule, ordered small tasks with dependencies, file paths, acceptance tests, commands, estimates, risks, decision log, P0/P1/P2 gates), end with open questions, and ask for approval before implementing.
+- Backend unit + integration tests: `uv run --locked --no-sync pytest`
+- Single test file: `uv run --locked --no-sync pytest tests/unit/test_benchmark.py -q`
+- Frontend production build: `npm --prefix apps/web run build`
+- Frontend Playwright E2E: `npm --prefix apps/web run test:e2e`
+- Local runtime (3 terminals):
+  - API: `uv run --locked python -m apps.api.server`
+  - Worker: `uv run --locked python -m apps.api.workers.runner`
+  - Web UI: `npm --prefix apps/web run dev -- --host 127.0.0.1`

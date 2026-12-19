@@ -44,7 +44,7 @@ def execution_mutation(method):
             else:
                 bridge = context.external_call if method.__name__ in ("publish_finalization", "start_evaluation") else context.local_call
             return bridge(method.__name__, lambda: method(self, *args, **kwargs))
-        if method.__name__ in ("reserve_collector", "release_collector") or getattr(self, "coordinated", False):
+        if getattr(self, "coordinated", False):
             from apps.api.workers.admission import Blocked
             raise Blocked("ADMISSION_REQUIRED")
         return method(self, *args, **kwargs)
