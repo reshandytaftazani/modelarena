@@ -2,11 +2,11 @@
 
 **Fair comparisons. Reproducible experiments. Honest evaluation.**
 
-![Status: Days 1-25 complete](https://img.shields.io/badge/status-days_1--25_complete-16a34a?style=flat-square) ![Design: Local-first](https://img.shields.io/badge/design-local--first-2563eb?style=flat-square) ![Compute: CPU only](https://img.shields.io/badge/compute-CPU%20only-0f766e?style=flat-square)
+![Status: Days 1-26 complete](https://img.shields.io/badge/status-days_1--26_complete-16a34a?style=flat-square) ![Design: Local-first](https://img.shields.io/badge/design-local--first-2563eb?style=flat-square) ![Compute: CPU only](https://img.shields.io/badge/compute-CPU%20only-0f766e?style=flat-square)
 
 ModelArena is a local-first, CPU-only ML experimentation and evaluation platform for students and developers working with tabular data. It combines scikit-learn models and a PyTorch CPU MLP with leakage-safe cross-validation, locked one-time holdout evaluation, local MLflow tracking, and a React dashboard — with zero GPU, cloud, or paid LLM dependencies.
 
-> **Current status (2026-12-19):** Days 1–20 (ML core, classical & PyTorch MLP CV, refit, one-time holdout gate, local MLflow, offline ZIP reports, reproducibility) and Days 22–25 (decoupled Windows worker, full React dashboard, finalization UI, complete cross-store deletion) are implemented and verified. Remaining work to local release (**G4**): Light G3 CPU benchmark (`L-G3`), named end-to-end demos & local-flow E2E (`D26`), full regression (`D27`), and final release audit (`D28`). See [docs/IMPLEMENTATION_PLAN.md](docs/IMPLEMENTATION_PLAN.md) and [docs/VALIDATION.md](docs/VALIDATION.md).
+> **Current status (2026-12-19):** Days 1–26 and Light G3 (`L-G3a` + `L-G3b` 27-trial CPU benchmark) are implemented and verified locally, including the ML core, classical & PyTorch CPU MLP CV, refit, one-time holdout gate, local MLflow tracking, offline ZIP reports, decoupled Windows worker, full React dashboard, complete cross-store deletion, both named end-to-end demos (`breast-cancer` and `california-housing`), and local E2E backend flow tests (`tests/e2e/test_local_flow.py`). Remaining before **G4** release: full sequential regression (`D27`) and final release audit (`D28`). See [docs/IMPLEMENTATION_PLAN.md](docs/IMPLEMENTATION_PLAN.md) and [docs/VALIDATION.md](docs/VALIDATION.md).
 
 ## Why ModelArena
 
@@ -74,13 +74,44 @@ npm --prefix apps/web run dev -- --host 127.0.0.1
 
 Copy the session token printed by Terminal 1 into the dashboard UI (kept in memory only; never stored in `localStorage` or the URL).
 
+## Example datasets & reproducible demos
+
+ModelArena never downloads remote datasets during training or demos. Prepare offline example caches explicitly first (exported CSVs and SHA-256 manifests are stored in gitignored `data/examples/`):
+
+```powershell
+# Bundled offline dataset (569 rows, 30 numeric features, binary classification; no network required)
+uv run --locked python -m scripts.fetch_examples --dataset breast-cancer
+
+# Explicit opt-in one-time download for California Housing (~20,640 rows, 8 numeric features, regression)
+# Also populates scikit-learn's local cache for scripts/benchmark.py
+uv run --locked python -m scripts.fetch_examples --dataset california-housing --accept-download
+```
+
+Run the frozen end-to-end demos (5-fold CV across all 5 required families, Dummy baseline comparison, MLP loss curves, local MLflow + manifest checksums, CV-only winner selection, full-train refit, one-time holdout evaluation, and offline ZIP report under gitignored `artifacts/demos/`):
+
+```powershell
+# Frozen configs live in experiments/configs/breast_cancer.json and california_housing.json
+uv run --locked python -m scripts.demo --dataset breast-cancer
+uv run --locked python -m scripts.demo --dataset california-housing
+```
+
+## Educational evaluation protocol
+
+1. **Select the primary metric up front:** `F1` (or `average_precision` for strong imbalance) for binary classification; `RMSE` or `MAE` for regression.
+2. **Isolate the holdout immediately:** Default 80/20 split (stratified for classification). Dataset profiling, preprocessing, model selection, and MLP early stopping never touch the holdout partition.
+3. **Compare fairly on shared CV folds:** All 5 families (Dummy baseline + 3 classical families + PyTorch CPU MLP) run on identical frozen folds with fold-local preprocessing.
+4. **Evaluate holdout once:** Freeze a single CV-selected candidate, refit on the full training partition (`ceil(median(best_epoch))` for MLP), evaluate once on the locked holdout with a durable audit trail, and inspect confusion matrices / residuals alongside offline reports.
+
 ## Running tests
 
 Run heavy suites sequentially (one at a time) to respect the 4 GiB system RAM headroom:
 
 ```powershell
-# All backend unit + integration tests (single command)
+# All backend unit + integration + E2E tests (single command)
 uv run --locked --no-sync pytest
+
+# Backend end-to-end local workflow test only (binary classification + regression)
+uv run --locked --no-sync pytest tests/e2e/test_local_flow.py -q
 
 # Frontend production build
 npm --prefix apps/web run build
@@ -91,7 +122,7 @@ npm --prefix apps/web run test:e2e
 
 ## Resource policy & limitations
 
-- **Resource defaults:** `T=4` compute threads (`MODELARENA_COMPUTE_THREADS` accepts `2`, `4`, or `6`), `4 GiB` execution-child RSS soft cap, `4 GiB` system free-RAM reserve, one active training job. Currently **provisional (unmeasured)** pending the Light G3 CPU benchmark (`L-G3`).
+- **Resource defaults:** `T=4` compute threads (`MODELARENA_COMPUTE_THREADS` accepts `2`, `4`, or `6`), `4 GiB` execution-child RSS soft cap, `4 GiB` system free-RAM reserve, one active training job. Measured across 27 serial CPU trials in `L-G3b` (peak child RSS `396.65 MiB`, min available RAM `7.70 GiB`, max API p95 `51.79 ms`, wall medians within `2.1%` across `T=2/4/6`) and conservatively retained as **provisional** pending the `D28a` 5-minute live dashboard usability check.
 - **Input bounds:** Initial upload cap 20 MB (`20,000,000` bytes) and `50,000` rows.
 - **Scope limits:** Independent tabular rows for binary classification and regression only. Multiclass, grouped/temporal splitting, multi-user operation, distributed training, cloud deployment, live inference hosting, and autonomous LLM agents are out of MVP scope.
 - **Docs:** See [docs/PROJECT_SPEC.md](docs/PROJECT_SPEC.md), [docs/EXPERIMENT_PROTOCOL.md](docs/EXPERIMENT_PROTOCOL.md), [docs/MODEL_CARDS.md](docs/MODEL_CARDS.md), [docs/IMPLEMENTATION_PLAN.md](docs/IMPLEMENTATION_PLAN.md), and [docs/VALIDATION.md](docs/VALIDATION.md).

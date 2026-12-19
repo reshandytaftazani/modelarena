@@ -356,10 +356,12 @@ def test_invalid_runtime_samples_are_rejected():
 
 
 def test_full_collector_refuses_to_start_without_required_authorization(tmp_path):
-    from scripts.benchmark import run_full_benchmark
+    from scripts.benchmark import FullCollectorGuardError, run_full_benchmark
 
-    with pytest.raises(RuntimeError, match="authorization"):
+    with pytest.raises(FullCollectorGuardError, match="authorization"):
         run_full_benchmark([2, 4, 6], 3, tmp_path, authorized=False)
+    with pytest.raises(FullCollectorGuardError, match="authorization"):
+        run_full_benchmark([2], 1, tmp_path, authorized=False)
     assert list(tmp_path.iterdir()) == []
 
 
@@ -677,3 +679,60 @@ def test_audit_rejects_missing_mlp_evidence_even_if_both_trials_match(key):
     }
     del trial[key]
     assert not audit_work_equivalence([trial, dict(trial)])["passed"]
+
+
+def test_work_equivalence_and_eligibility_reject_holdout_access_and_probe_failure():
+    import copy
+    from scripts.benchmark_policy import audit_work_equivalence
+
+    base = {
+        "status": "completed", "complete": True, "evidence_complete": True,
+        "workload": "BC-small-MLP", "threads": 2, "repetition": 0,
+        "peak_rss_bytes": 512 * 1024 * 1024, "minimum_available_bytes": 6 * GIB,
+        "p95_health_latency_ms": 15.0, "p95_job_status_latency_ms": 25.0,
+        "max_probe_latency_ms": 80.0, "p95_normalized_cpu_percent": 40.0,
+        "desktop_check_passed": True,
+        "dataset_hashes": {"raw_sha256": "a" * 64, "canonical_sha256": "b" * 64, "row_count": 569, "byte_count": 1000},
+        "dataset_config_sha256": "c" * 64,
+        "split_hashes": {"manifest_sha256": "d" * 64, "split_seed": 42, "model_seed": 42, "train_rows": 455, "holdout_rows": 114},
+        "fold_hashes": [{"fold_index": 0, "fit_row_ids_sha256": "e" * 64, "validation_row_ids_sha256": "f" * 64,
+                         "inner_fit_row_ids_sha256": "1" * 64, "inner_val_row_ids_sha256": "2" * 64}],
+        "model_parameters": {"layers": [64, 32], "batch_size": 32,
+                             "optimizer": {"initial": {"class": "Adam", "param_groups": [{"lr": 0.001, "parameter_count": 10}]},
+                                           "final": {"class": "Adam", "param_groups": [{"lr": 0.001, "parameter_count": 10}]}}},
+        "holdout_untouched": True,
+        "epochs_trained": 20, "best_epoch": 10, "optimizer_steps": 200,
+        "predictions_digest": "3" * 64, "best_loss": 0.25,
+    }
+    peer = copy.deepcopy(base)
+    peer["threads"] = 4
+    good_audit = audit_work_equivalence([base, peer])
+    assert good_audit["passed"] is True
+    assert evaluate_trial_eligibility(base, work_equivalence_audit=good_audit).is_eligible is True
+
+    touched = copy.deepcopy(peer)
+    touched["holdout_untouched"] = False
+    bad_holdout = audit_work_equivalence([base, touched])
+    assert bad_holdout["passed"] is False
+    assert any("holdout" in d.lower() for d in bad_holdout["discrepancies"])
+    elig_holdout = evaluate_trial_eligibility(touched, work_equivalence_audit=bad_holdout)
+    assert elig_holdout.is_eligible is False
+    assert any("holdout" in r.lower() for r in elig_holdout.reasons)
+
+    bad_fold = copy.deepcopy(peer)
+    bad_fold["fold_hashes"][0]["inner_fit_row_ids_sha256"] = "9" * 64
+    fold_audit = audit_work_equivalence([base, bad_fold])
+    assert fold_audit["passed"] is False
+    assert evaluate_trial_eligibility(bad_fold, work_equivalence_audit=fold_audit).is_eligible is False
+
+    bad_steps = copy.deepcopy(peer)
+    bad_steps["optimizer_steps"] = 199
+    step_audit = audit_work_equivalence([base, bad_steps])
+    assert step_audit["passed"] is False
+    assert evaluate_trial_eligibility(bad_steps, work_equivalence_audit=step_audit).is_eligible is False
+
+    bad_probe = copy.deepcopy(peer)
+    bad_probe["evidence_complete"] = False
+    bad_probe["p95_health_latency_ms"] = None
+    probe_audit = audit_work_equivalence([base, bad_probe])
+    assert evaluate_trial_eligibility(bad_probe, work_equivalence_audit=probe_audit).is_eligible is False

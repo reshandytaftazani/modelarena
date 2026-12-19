@@ -16,6 +16,7 @@ import json
 import math
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -715,7 +716,13 @@ class ApiProbeServer:
         from ml.contracts import DatasetConfig, FeatureColumn, FeatureSchema, FeatureType, ResourceLimits, RunConfig, TaskType
         from ml.data.csv_io import validate_csv
 
-        self.scratch_dir = scratch_dir.resolve()
+        resolved_scratch = scratch_dir.resolve()
+        self._temp_dir: tempfile.TemporaryDirectory[str] | None = None
+        if sys.platform == "win32" and len(str(resolved_scratch)) > 110:
+            self._temp_dir = tempfile.TemporaryDirectory(prefix="ma-probe-")
+            self.scratch_dir = Path(self._temp_dir.name).resolve()
+        else:
+            self.scratch_dir = resolved_scratch
         self.metadata_path = self.scratch_dir / "probe_metadata.sqlite3"
         self.repo = JobRepository(self.metadata_path)
 
@@ -841,6 +848,9 @@ class ApiProbeServer:
             self._client.close()
         if self.thread is not None:
             self.thread.join(timeout=3.0)
+        if self._temp_dir is not None:
+            self._temp_dir.cleanup()
+            self._temp_dir = None
 
 
 def settle_system(
@@ -886,6 +896,37 @@ def settle_system(
         "required_continuous_seconds": required_continuous_seconds,
         "reason": f"System failed to maintain < {target_cpu_percent}% CPU for continuous {required_continuous_seconds}s within {max_wait_seconds}s",
     }
+
+
+class _HoldoutAuditTuple(tuple):
+    """Sequence guard that records and blocks any holdout row access (int, negative int, slice, iter)."""
+
+    def __new__(cls, items, holdout_set: set[int], accessed_ids: list[int]):
+        obj = super().__new__(cls, items)
+        obj._holdout_set = holdout_set
+        obj._accessed_ids = accessed_ids
+        return obj
+
+    def __getitem__(self, idx):
+        if isinstance(idx, int):
+            norm_idx = idx + len(self) if idx < 0 else idx
+            if norm_idx in self._holdout_set:
+                self._accessed_ids.append(norm_idx)
+                raise AssertionError(f"CV attempted forbidden holdout access on row {norm_idx}")
+        elif isinstance(idx, slice):
+            indices = range(len(self))[idx]
+            breached = [i for i in indices if i in self._holdout_set]
+            if breached:
+                self._accessed_ids.extend(breached)
+                raise AssertionError(f"CV attempted forbidden holdout access via slice on rows {breached[:5]}")
+        return super().__getitem__(idx)
+
+    def __iter__(self):
+        for i in range(len(self)):
+            if i in self._holdout_set:
+                self._accessed_ids.append(i)
+                raise AssertionError(f"CV attempted forbidden holdout access via iteration on row {i}")
+            yield super().__getitem__(i)
 
 
 def run_worker(args: argparse.Namespace, *, admission_channel=None, work_body=None,
@@ -977,31 +1018,10 @@ def run_worker(args: argparse.Namespace, *, admission_channel=None, work_body=No
         holdout_accessed_ids: list[int] = []
         holdout_set = set(bc_split.holdout_row_ids)
 
-        class HoldoutAuditTuple(tuple):
-            def __getitem__(self, idx):
-                if isinstance(idx, int):
-                    if idx in holdout_set:
-                        holdout_accessed_ids.append(idx)
-                        raise AssertionError(f"CV attempted forbidden holdout access on row {idx}")
-                elif isinstance(idx, slice):
-                    indices = range(len(self))[idx]
-                    breached = [i for i in indices if i in holdout_set]
-                    if breached:
-                        holdout_accessed_ids.extend(breached)
-                        raise AssertionError(f"CV attempted forbidden holdout access via slice on rows {breached[:5]}")
-                return super().__getitem__(idx)
-
-            def __iter__(self):
-                for i in range(len(self)):
-                    if i in holdout_set:
-                        holdout_accessed_ids.append(i)
-                        raise AssertionError(f"CV attempted forbidden holdout access via iteration on row {i}")
-                    yield super().__getitem__(i)
-
         bc_conf = dc_replace(
             bc_conf,
-            rows=HoldoutAuditTuple(bc_conf.rows),
-            targets=HoldoutAuditTuple(bc_conf.targets),
+            rows=_HoldoutAuditTuple(bc_conf.rows, holdout_set, holdout_accessed_ids),
+            targets=_HoldoutAuditTuple(bc_conf.targets, holdout_set, holdout_accessed_ids),
         )
         bc_train = training_from_manifest(bc_conf, bc_split)
         bc_ctx = TrainingContext(bc_train, bc_split)
@@ -1085,31 +1105,10 @@ def run_worker(args: argparse.Namespace, *, admission_channel=None, work_body=No
         h_holdout_accessed_ids: list[int] = []
         h_holdout_set = set(h_split.holdout_row_ids)
 
-        class HousingHoldoutAuditTuple(tuple):
-            def __getitem__(self, idx):
-                if isinstance(idx, int):
-                    if idx in h_holdout_set:
-                        h_holdout_accessed_ids.append(idx)
-                        raise AssertionError(f"CV attempted forbidden holdout access on row {idx}")
-                elif isinstance(idx, slice):
-                    indices = range(len(self))[idx]
-                    breached = [i for i in indices if i in h_holdout_set]
-                    if breached:
-                        h_holdout_accessed_ids.extend(breached)
-                        raise AssertionError(f"CV attempted forbidden holdout access via slice on rows {breached[:5]}")
-                return super().__getitem__(idx)
-
-            def __iter__(self):
-                for i in range(len(self)):
-                    if i in h_holdout_set:
-                        h_holdout_accessed_ids.append(i)
-                        raise AssertionError(f"CV attempted forbidden holdout access via iteration on row {i}")
-                    yield super().__getitem__(i)
-
         h_conf = dc_replace(
             h_conf,
-            rows=HousingHoldoutAuditTuple(h_conf.rows),
-            targets=HousingHoldoutAuditTuple(h_conf.targets),
+            rows=_HoldoutAuditTuple(h_conf.rows, h_holdout_set, h_holdout_accessed_ids),
+            targets=_HoldoutAuditTuple(h_conf.targets, h_holdout_set, h_holdout_accessed_ids),
         )
         h_train = training_from_manifest(h_conf, h_split)
         h_ctx = TrainingContext(h_train, h_split)
@@ -1194,31 +1193,10 @@ def run_worker(args: argparse.Namespace, *, admission_channel=None, work_body=No
         mlp_holdout_accessed_ids: list[int] = []
         mlp_holdout_set = set(bc_split.holdout_row_ids)
 
-        class MlpHoldoutAuditTuple(tuple):
-            def __getitem__(self, idx):
-                if isinstance(idx, int):
-                    if idx in mlp_holdout_set:
-                        mlp_holdout_accessed_ids.append(idx)
-                        raise AssertionError(f"CV attempted forbidden holdout access on row {idx}")
-                elif isinstance(idx, slice):
-                    indices = range(len(self))[idx]
-                    breached = [i for i in indices if i in mlp_holdout_set]
-                    if breached:
-                        mlp_holdout_accessed_ids.extend(breached)
-                        raise AssertionError(f"CV attempted forbidden holdout access via slice on rows {breached[:5]}")
-                return super().__getitem__(idx)
-
-            def __iter__(self):
-                for i in range(len(self)):
-                    if i in mlp_holdout_set:
-                        mlp_holdout_accessed_ids.append(i)
-                        raise AssertionError(f"CV attempted forbidden holdout access via iteration on row {i}")
-                    yield super().__getitem__(i)
-
         bc_conf = dc_replace(
             bc_conf,
-            rows=MlpHoldoutAuditTuple(bc_conf.rows),
-            targets=MlpHoldoutAuditTuple(bc_conf.targets),
+            rows=_HoldoutAuditTuple(bc_conf.rows, mlp_holdout_set, mlp_holdout_accessed_ids),
+            targets=_HoldoutAuditTuple(bc_conf.targets, mlp_holdout_set, mlp_holdout_accessed_ids),
         )
         bc_train = training_from_manifest(bc_conf, bc_split)
         bc_ctx = TrainingContext(bc_train, bc_split)
@@ -1228,24 +1206,36 @@ def run_worker(args: argparse.Namespace, *, admission_channel=None, work_body=No
             torch.set_num_interop_threads(1)
         except RuntimeError:
             pass
-        from ml.training.mlp_loop import RunControl
+        import ml.training.mlp_loop as mlp_loop
         actual_optimizer_steps = 0
+        orig_create_optimizer = mlp_loop.create_optimizer
 
-        def count_step(epoch: int, batch_idx: int) -> None:
-            nonlocal actual_optimizer_steps
-            actual_optimizer_steps += 1
+        def instrumented_create_optimizer(*opt_args, **opt_kwargs):
+            opt = orig_create_optimizer(*opt_args, **opt_kwargs)
+            orig_step = opt.step
 
-        ctrl = RunControl(on_batch_end=count_step)
-        with threadpool_limits(limits=1, user_api="blas"):
-            eff_pools = threadpool_info()
-            torch_threads = torch.get_num_threads()
-            torch_interop = torch.get_num_interop_threads()
-            mlp_res = train_mlp_fold(
-                bc_ctx, 0,
-                RunConfig(family="mlp", model_seed=model_seed, split_seed=split_seed, limits=limits),
-                compute_threads=threads,
-                run_control=ctrl,
-            )
+            def counted_step(*step_args, **step_kwargs):
+                nonlocal actual_optimizer_steps
+                res = orig_step(*step_args, **step_kwargs)
+                actual_optimizer_steps += 1
+                return res
+
+            opt.step = counted_step
+            return opt
+
+        mlp_loop.create_optimizer = instrumented_create_optimizer
+        try:
+            with threadpool_limits(limits=1, user_api="blas"):
+                eff_pools = threadpool_info()
+                torch_threads = torch.get_num_threads()
+                torch_interop = torch.get_num_interop_threads()
+                mlp_res = train_mlp_fold(
+                    bc_ctx, 0,
+                    RunConfig(family="mlp", model_seed=model_seed, split_seed=split_seed, limits=limits),
+                    compute_threads=threads,
+                )
+        finally:
+            mlp_loop.create_optimizer = orig_create_optimizer
         workload_seconds = time.perf_counter() - workload_start
         inner_fit_count = len(mlp_res.inner_fit_row_ids)
         batches_per_epoch = math.ceil(inner_fit_count / 32)
@@ -1769,6 +1759,17 @@ def serial_collector_driver(admission_context, bodies, *, settle=lambda: None, h
     return results
 
 
+def _verify_collector_lock_owner(lock_path: Path) -> None:
+    try:
+        owner = json.loads(lock_path.read_text(encoding="utf-8"))
+        if owner.get("pid") != os.getpid() or owner.get("process_created") != psutil.Process().create_time():
+            raise FullCollectorGuardError("Collector lock ownership cannot be verified")
+    except FullCollectorGuardError:
+        raise
+    except (OSError, ValueError, psutil.Error) as exc:
+        raise FullCollectorGuardError("Collector lock ownership cannot be verified") from exc
+
+
 def run_full_benchmark(
     threads_list: list[int],
     repetitions: int,
@@ -1781,16 +1782,16 @@ def run_full_benchmark(
     settle_max_wait_seconds: float = 120.0,
     admission_context=None,
 ) -> dict[str, Any]:
-    """Execute complete 27-trial serial benchmark matrix across T=2/4/6."""
+    """Execute complete 27-trial serial benchmark matrix across T=2/4/6 under Light G3 locking."""
     if admission_context is not None:
         from apps.api.workers.admission_context import require_context
         require_context(admission_context)
-    if len(threads_list) * 3 * repetitions > 3 and not authorized:
-        raise FullCollectorGuardError("Full benchmark collection disabled: a separate authorization is required before running an additional long benchmark batch (27 trials).")
-
-    # Fail closed until the collector can audit comparability, probe failures and
-    # persist interrupted/failed batches. Authorization alone is not evidence.
-    raise FullCollectorGuardError("Full benchmark disabled pending collector review and remediation")
+    if not authorized:
+        raise FullCollectorGuardError(
+            "Full benchmark collection disabled: a separate authorization (--authorized-full-batch) "
+            "is required before running a full benchmark batch."
+        )
+    _verify_collector_lock_owner(output_dir / "full.lock")
 
     import numpy as np
     from sklearn.datasets import fetch_california_housing, load_breast_cancer
@@ -1798,7 +1799,7 @@ def run_full_benchmark(
     started_at = datetime.now(timezone.utc).isoformat()
     benchmark_provenance = get_benchmark_provenance()
     repo_root = Path(__file__).resolve().parents[1]
-    scratch_dir = output_dir / f"scratch-full-{uuid.uuid4().hex}"
+    scratch_dir = output_dir / f"s-{uuid.uuid4().hex[:8]}"
     scratch_dir.mkdir(parents=True, exist_ok=True)
     checkpoint_path = output_dir / f"checkpoint-full-{started_at.replace(':', '-').replace('.', '-')}.json"
     env_conditions = get_benchmark_environment()
@@ -1810,25 +1811,28 @@ def run_full_benchmark(
         if t_obs is not None:
             desktop_obs_map[int(t_obs)] = desktop_observation
 
-    # Prepare datasets offline
-    bc = load_breast_cancer(as_frame=True)
-    bc_path = scratch_dir / "bc.csv"
-    bc.frame.to_csv(bc_path, index=False)
-
-    h = fetch_california_housing(download_if_missing=False, as_frame=True)
-    h_path = scratch_dir / "housing.csv"
-    h.frame.to_csv(h_path, index=False)
-
-    # Start loopback real API probe server
-    api_server = ApiProbeServer(scratch_dir)
-    api_server.start()
+    workload_names = ["BC-classical", "Housing-classical", "BC-small-MLP"]
+    trials_record: list[dict[str, Any]] = []
+    total_trials = len(threads_list) * len(workload_names) * repetitions
+    idle_baseline: dict[str, Any] | None = None
+    api_server: ApiProbeServer | None = None
 
     try:
+        # Prepare datasets offline
+        bc = load_breast_cancer(as_frame=True)
+        bc_path = scratch_dir / "bc.csv"
+        bc.frame.to_csv(bc_path, index=False)
+
+        h = fetch_california_housing(download_if_missing=False, as_frame=True)
+        h_path = scratch_dir / "housing.csv"
+        h.frame.to_csv(h_path, index=False)
+
+        # Start loopback real API probe server
+        api_server = ApiProbeServer(scratch_dir)
+        api_server.start()
+
         # Capture idle API latency baseline (alternating /health and /api/v1/jobs/{job_id})
         idle_baseline = api_server.measure_idle_baseline(num_probes=10, cadence_seconds=0.5)
-
-        workload_names = ["BC-classical", "Housing-classical", "BC-small-MLP"]
-        trials_record: list[dict[str, Any]] = []
 
         rotation_map = {
             0: [2, 4, 6],
@@ -1839,7 +1843,6 @@ def run_full_benchmark(
         mlp_epochs_by_t: dict[int, list[int]] = {t: [] for t in threads_list}
         mlp_steps_by_t: dict[int, list[int]] = {t: [] for t in threads_list}
 
-        total_trials = len(threads_list) * len(workload_names) * repetitions
         print(f"Beginning full benchmark evidence collection ({total_trials} trials)...")
 
         trial_idx = 0
@@ -1945,7 +1948,8 @@ def run_full_benchmark(
                                 cadence_seconds=0.5,
                                 events=probe_events,
                             )
-                            admission_context.helpers = [sampler_thread, probe_thread]
+                            if admission_context is not None:
+                                admission_context.helpers = [sampler_thread, probe_thread]
                             retcode, timed_out = monitor_trial_with_threads(
                                 proc, checkpoint_path, active_trial_data, samples, sampler_thread, probe_thread,
                                 stop_monitor, timeout_seconds=600, memory_breached=memory_breached,
@@ -2193,6 +2197,20 @@ def run_full_benchmark(
             for t in threads_list
         )
 
+        save_benchmark_checkpoint(checkpoint_path, {
+            "schema_version": 1,
+            "stage": "full",
+            "status": "completed",
+            "captured_at_utc": started_at,
+            "completed_trials_count": len([tr for tr in trials_record if tr.get("status") == "completed"]),
+            "total_trials": total_trials,
+            "trials": trials_record,
+            "environment_conditions": env_conditions,
+            "idle_baseline": idle_baseline,
+            "execution_provenance": benchmark_provenance,
+            "work_equivalence_audit": work_audit,
+        }, admission_context=admission_context)
+
         return {
             "schema_version": 1,
             "stage": "full",
@@ -2254,20 +2272,13 @@ def run_full_benchmark(
             "total_trials": total_trials,
             "trials": trials_record,
             "environment_conditions": env_conditions,
-            "idle_baseline": idle_baseline if 'idle_baseline' in locals() else None,
+            "idle_baseline": idle_baseline,
             }, admission_context=admission_context)
         raise
     finally:
-        api_server.close()
-        for p in scratch_dir.glob("*"):
-            try:
-                p.unlink()
-            except OSError:
-                pass
-        try:
-            scratch_dir.rmdir()
-        except OSError:
-            pass
+        if api_server is not None:
+            api_server.close()
+        shutil.rmtree(scratch_dir, ignore_errors=True)
 
 
 def _benchmark_repo_root() -> Path:

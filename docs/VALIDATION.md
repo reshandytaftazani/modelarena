@@ -12,7 +12,9 @@
 | `D21-W` | **Accepted** | Application worker decoupled from OS-level host admission (`059f18d`). |
 | Days 22–25 (`D22`–`D25b`) | **Accepted** | React/TS/Tailwind/Recharts dashboard, upload/config/profile, job monitoring, CV leaderboard & charts, final evaluation & report UI (`5d7bb73`), confirmed cross-store deletion with minimal keyed tombstone (`151c823`). |
 | Light G3 cleanup & test unification | **Verified locally (2026-12-19)** | See entry below. |
-| `L-G3` / `D26` / `D27` / `D28 (G4)` | **Pending** | Next ordered tasks in [IMPLEMENTATION_PLAN.md](IMPLEMENTATION_PLAN.md). |
+| Light G3 (`L-G3a` + `L-G3b`) | **Verified (2026-12-19)** | 27-trial CPU benchmark (`T=2/4/6`, `work_equivalence_audit=True`, peak RSS `396.65 MiB`, min avail RAM `7.70 GiB`, max API p95 `51.79 ms`); retains `provisional T=4 / 4 GiB` pending `D28a` 5-min manual desktop check. |
+| Day 26 (`D26a` + `D26b`) | **Verified (2026-12-19)** | Offline fetch, both named demos (`breast-cancer` F1 `0.9808` CV / `0.9861` holdout; `california-housing` RMSE `0.4701` CV / `0.4620` holdout), `test_local_flow.py` (`2 passed`), verified `README.md`. |
+| `D27` / `D28 (G4)` | **Pending** | Next ordered tasks in [IMPLEMENTATION_PLAN.md](IMPLEMENTATION_PLAN.md). |
 
 ---
 
@@ -32,3 +34,65 @@
   4. `npm --prefix apps/web run build` → **passed** (`tsc && vite build`, built in `7.71s`).
   5. `uv lock --check` → **passed** (`Resolved 107 packages in 2ms`).
 - **Not run in this session:** Playwright E2E (`npm --prefix apps/web run test:e2e`), 27-trial CPU benchmark (`L-G3b`), and Day 26 demos (`D26a/D26b`). Resource limits (`T=4`, `4 GiB` child RSS soft cap) remain **provisional (unmeasured)**.
+
+---
+
+## 2026-12-19 — Phase 1 Coding & Verification (`L-G3a` Complete; `D26a` Scripts/Configs & `D26b` E2E Flow Ready)
+
+- **`L-G3a` (Complete):**
+  - Audited `scripts/benchmark.py` work-equivalence instrumentation: instrumented `BC-small-MLP` to count actual executed `optimizer.step()` invocations directly (instead of batch callbacks), unified holdout protection in `_HoldoutAuditTuple` (blocking positive int, negative int, slice, and iter access), verified real loopback `ApiProbeServer` probing and 30s `settle_system` intervals, enabled `--authorized-full-batch` under Light G3 local SQLite/file locking (`_verify_collector_lock_owner`), kept `authorized=False` rejected with `FullCollectorGuardError` matching `"authorization"`, fixed Windows `MAX_PATH` (>260 chars) in `ApiProbeServer` scratch paths, and cleaned scratch subdirectories in `finally`.
+- **`D26a` Coding (Ready for Runtime Execution):**
+  - Created `scripts/fetch_examples.py` (explicit `--accept-download` opt-in for California Housing, aligned with sklearn default `data_home` for `scripts/benchmark.py` + deterministic CSV/SHA-256 manifest under gitignored `data/examples/`), frozen configs `experiments/configs/breast_cancer.json` & `experiments/configs/california_housing.json`, `scripts/demo.py` (reusing production upload/profile/worker/leaderboard/finalization/report pipeline), and `tests/unit/test_demo_scripts.py`.
+- **`D26b` E2E Backend Test (Passing; README Verification Pending):**
+  - Created `tests/e2e/test_local_flow.py` exercising the full local backend workflow (`upload → configure/profile → train → real worker monitor → compare → inspect → freeze → one-time holdout evaluate + 409 conflict gate → offline ZIP report`) for both binary classification and regression.
+- **Fresh sequential verification results (Windows, Python 3.12, `main` base `58335b7`):**
+  1. `uv run --locked --no-sync pytest tests/unit/test_benchmark.py tests/unit/test_benchmark_policy.py -q` → **110 passed, 0 failed, 0 skipped** in `32.32s`.
+  2. `uv run --locked --no-sync pytest tests/unit/test_demo_scripts.py -q` → **5 passed, 0 failed, 0 skipped** in `5.47s`.
+  3. `uv run --locked --no-sync pytest tests/integration/test_worker_spawn.py -q` → **19 passed, 0 failed, 0 skipped** in `18.43s`.
+  4. `uv run --locked --no-sync pytest tests/e2e/test_local_flow.py -q` → **2 passed, 0 failed, 0 skipped** in `94.52s`.
+- **Not yet run:** `scripts/fetch_examples.py --dataset california-housing --accept-download`, `scripts/demo.py` (`breast-cancer` & `california-housing`), `L-G3b` 27-trial CPU benchmark, `README.md` command verification, full `pytest` regression (`D27b`), and Playwright E2E (`D27b`).
+
+---
+
+## 2026-12-19 — Phase 2 Execution (`D26a` Real Demos, `D26b` Verified README & `L-G3b` 27-Trial CPU Benchmark)
+
+### 1. Offline Example Cache (`scripts/fetch_examples.py`)
+- `uv run --locked python -m scripts.fetch_examples --dataset breast-cancer` → `status=prepared`, `569` rows × `31` cols, `raw_sha256=75a1d74a...6e1`, `canonical_sha256=3762de5b...58`.
+- `uv run --locked python -m scripts.fetch_examples --dataset california-housing --accept-download` → `status=prepared`, `20,640` rows × `9` cols (`downloaded=false`, reused existing local `scikit_learn_data`), `raw_sha256=94ef369b...1f`, `canonical_sha256=0aab6289...3a`.
+
+### 2. Named Real Demos (`D26a`, provisional `T=4 / 4 GiB`)
+- **Breast Cancer (`uv run --locked python -m scripts.demo --dataset breast-cancer`, wall `40.339s`):**
+  - Split: `stratified_kfold` 5-fold (`455` train / `114` holdout), `split_sha256=7a29c81c...34`.
+  - CV Leaderboard (`f1`, maximize): `logistic` **`0.9808 ± 0.0086`** (`+0.2106` over Dummy) > `hist_gradient_boosting` `0.9758 ± 0.0235` > `mlp` `0.9736 ± 0.0158` (5/5 folds with finite loss curves; epochs `54/27/23/100/22`) > `random_forest` `0.9686 ± 0.0243` > `dummy` `0.7703 ± 0.0000`.
+  - Tracking: MLflow parent `f00b48ba4d0f4d1491fe08205f76ebe6`, CV manifest `71c3af0c...00`, final manifest `385cd7bf...4a`.
+  - One-time holdout (`logistic`, `114` rows): `f1=0.9861`, `precision=0.9861`, `recall=0.9861`, `roc_auc=0.9954`, `average_precision=0.9971`, confusion matrix `[[41, 1], [1, 71]]`.
+  - Offline ZIP report verified (`report_zip_sha256=7b15dfc3...9f`, `status=evaluated`).
+- **California Housing (`uv run --locked python -m scripts.demo --dataset california-housing`, wall `204.204s` / `3m26s`):**
+  - Split: `kfold` 5-fold (`16,512` train / `4,128` holdout), `split_sha256=9bc7c590...c4`.
+  - CV Leaderboard (`rmse`, minimize): `hist_gradient_boosting` **`0.4701 ± 0.0105`** (`0.6863` better than Dummy) > `random_forest` `0.5108 ± 0.0122` > `mlp` `0.5310 ± 0.0129` (5/5 folds converged via early stopping; epochs `50/70/56/43/49`, mean fit `26.95s`/fold) > `ridge` `0.7226 ± 0.0116` > `dummy` `1.1564 ± 0.0148`.
+  - Tracking: MLflow parent `d3fa042fab3247d2bd63b52a05ce26e1`, CV manifest `60a7e8f3...9b`, final manifest `9995d50a...8b`.
+  - One-time holdout (`hist_gradient_boosting`, `4,128` rows): `rmse=0.4620`, `mae=0.3074`, `r2=0.8371`, `regression_residuals_count=2000`.
+  - Offline ZIP report verified (`report_zip_sha256=6b7b1572...6a`, `status=evaluated`).
+
+### 3. README Verification (`D26b`)
+- Updated `README.md` with offline cache, frozen demo commands, educational protocol, and sequential test commands; verified `uv lock --check` and CLI `--help` exit `0` for `apps.api.server`, `apps.api.workers.runner`, `scripts.fetch_examples`, and `scripts.demo`.
+
+### 4. Light G3 27-Trial Serial CPU Benchmark (`L-G3b`)
+- Command: `uv run --locked python -m scripts.benchmark --stage full --threads 2 4 6 --repetitions 3 --authorized-full-batch`
+- Environment: Windows 11, Python 3.12.15, AC power connected (`100%`), 6 physical / 12 logical cores, 15.33 GiB total RAM, total runtime `25m55s`, exit code `0`, `27/27` trials completed.
+- **Work-equivalence audit:** `passed = true` across all 27 trials (`BC-classical` 9/9, `Housing-classical` 9/9, `BC-small-MLP` 9/9; `discrepancies = []`, `holdout_untouched = true`).
+- **Measured Medians & IQR (`is_noisy = false` for all 9 workload × T cells):**
+
+| Workload | `T=2` median (IQR, ratio) | `T=4` median (IQR, ratio) | `T=6` median (IQR, ratio) |
+|---|---|---|---|
+| `BC-classical` | `2.116s` (`0.070s`, `3.32%`) | `2.137s` (`0.083s`, `3.91%`) | `2.160s` (`0.078s`, `3.63%`) |
+| `Housing-classical` | `30.228s` (`0.118s`, `0.39%`) | `30.244s` (`0.059s`, `0.19%`) | `30.436s` (`0.281s`, `0.92%`) |
+| `BC-small-MLP` | `3.041s` (`0.017s`, `0.57%`) | `3.063s` (`0.103s`, `3.37%`) | `3.075s` (`0.125s`, `4.08%`) |
+
+- **Memory & API Latency (all 27 trials):**
+  - Peak child RSS: **`396.65 MiB`** (`415,916,032` bytes; `10×` below `4.0 GiB` cap).
+  - Minimum available system RAM: **`7.70 GiB`** (well above `4.0 GiB` reserve).
+  - Idle API baseline: `/health` p95 **`6.53 ms`**, `/jobs` p95 **`9.85 ms`** (`0` failed probes, `0` missed slots).
+  - Worst-case under-load API latency: max `/health` p95 **`34.64 ms`** (bound `<= 250 ms`), max `/jobs` p95 **`51.79 ms`** (bound `<= 500 ms`), max single probe **`54.29 ms`** (bound `<= 2000 ms`).
+- **Policy Decision:** Retained **`provisional T=4 / 4.0 GiB`** per `scripts/benchmark_policy.py` (`selected_threads = null`, `memory_selection.status = provisional`) because: (1) unattended CLI execution does not self-attest the 5-minute manual desktop usability check (scheduled in `D28a`), and (2) 1 of 27 trials (Trial 3, `Rep 1 T=2 BC-small-MLP`) missed the 30s continuous `<20%` CPU settling window within `120s` during a brief mid-run status inspection. Note: raw wall medians across `T=2/4/6` are within `2.1%` of each other with `T=2` marginally lowest.
+- **Not yet run:** Full sequential regression (`D27b`: full `pytest`, `npm run build`, Playwright `test:e2e`) and final release verification (`D28a/D28b`).

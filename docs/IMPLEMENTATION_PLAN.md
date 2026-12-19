@@ -4,8 +4,8 @@
 > - **Decision (2026-12-19): Light G3 adopted; OS-level Host Admission retired.** Uncommitted G3-2 OS-admission work was safely archived on branch `archive/g3-admission` (`302593c`), and historical Day-21 admission docs/logs were moved to `docs/archive/` and `tests/legacy_admission/`.
 > - **Completed & accepted:** Days 1–20 (G1 + G2 passed: ML core, classical + PyTorch MLP CV, refit, one-time holdout gate, MLflow tracking, offline ZIP reports, reproducibility) AND Days 22–25 (application worker decoupling `D21-W`, full React/TS/Tailwind/Recharts dashboard, final evaluation UI, complete cross-store deletion `D25b`).
 > - **Test suite & collector:** `scripts/benchmark.py` and `JobRepository` collector locks are decoupled from mandatory OS-level host admission (using local SQLite + `full.lock` + atomic fsync checkpoints). Single-command `uv run --locked --no-sync pytest` runs all active product tests without `--ignore` lists or two-path workarounds.
-> - **Resource defaults:** `T=4` compute threads and `4 GiB` child RSS soft cap remain **provisional (unmeasured)** until Light G3 benchmark runs.
-> - **Next up (straight path to G4 release):** `L-G3` (optional/light CPU benchmark) → `D26a` / `D26b` (real demos, fixture E2E, README) → `D27a` / `D27b` (full regression) → `D28a` / `D28b` (final G4 release audit).
+> - **Resource defaults:** `T=4` compute threads and `4 GiB` child RSS soft cap remain **provisional** per `scripts/benchmark_policy.py` after the 27-trial `L-G3b` CPU benchmark (all 27 trials completed with `work_equivalence_audit.passed = True`, observed peak RSS `396.65 MiB`, min available RAM `7.70 GiB`, max API p95 `51.79 ms`; retaining provisional defaults pending the `D28a` 5-minute manual desktop usability check).
+> - **Next up (straight path to G4 release):** `L-G3` (**done**) and `D26` (**done**). Remaining: `D27a` / `D27b` (full sequential regression: `pytest`, `npm build`, Playwright `test:e2e`) → `D28a` / `D28b` (3-terminal Windows verification, 5-min desktop check, final G4 release audit).
 
 *(Full historical plan and legacy Day 1–25 prompts are preserved in Git history, local branch `archive/g3-admission`, and local gitignored `docs/archive/`.)*
 
@@ -38,9 +38,9 @@ Work strictly in order, one task at a time.
 **Dependencies:** Clean test suite + owner-prepared offline California Housing cache (`scripts/fetch_examples.py` from `D26a`, or pre-cached sklearn dataset).
 **Files:** `scripts/benchmark.py`, `scripts/benchmark_policy.py`, `apps/api/settings.py` (only if measured settings change), `tests/unit/test_benchmark.py`, `tests/unit/test_benchmark_policy.py`, `docs/VALIDATION.md`.
 
-- [ ] **L-G3a (1–1.5 h):** Verify `scripts/benchmark.py` work-equivalence instrumentation (actual `optimizer.step()` count, real loopback `ApiProbeServer` latency, 30s settling, zero holdout access) and allow `--authorized-full-batch` to execute cleanly under local SQLite/file locking (replacing the old permanent `FullCollectorGuardError` block once verified, while keeping `authorized=False` rejected).
+- [x] **L-G3a (1–1.5 h):** Verify `scripts/benchmark.py` work-equivalence instrumentation (actual `optimizer.step()` count, real loopback `ApiProbeServer` latency, 30s settling, zero holdout access) and allow `--authorized-full-batch` to execute cleanly under local SQLite/file locking (replacing the old permanent `FullCollectorGuardError` block once verified, while keeping `authorized=False` rejected).
   - Acceptance: `uv run --locked --no-sync pytest tests/unit/test_benchmark.py tests/unit/test_benchmark_policy.py -q` passes with zero skips; mutation tests fail the work-equivalence audit.
-- [ ] **L-G3b (1 h focused + unattended runtime):** Run serial CPU comparison across `T=2, 4, 6` (3 repetitions × 3 workloads = 27 measured trials, rotated order, AC power, low background load) using offline Breast Cancer + cached California Housing, plus 5-minute desktop responsiveness check. Apply policy selection rules in `scripts/benchmark_policy.py` (lower-T tie/5%/10%/15% gain rules, memory margin formula). Record actual medians, IQR, peak RSS, min available RAM, API p95 latency, and decision (`selected` or `provisional T=4 / 4 GiB`) in `docs/VALIDATION.md`.
+- [x] **L-G3b (1 h focused + unattended runtime):** Run serial CPU comparison across `T=2, 4, 6` (3 repetitions × 3 workloads = 27 measured trials, rotated order, AC power, low background load) using offline Breast Cancer + cached California Housing, plus 5-minute desktop responsiveness check. Apply policy selection rules in `scripts/benchmark_policy.py` (lower-T tie/5%/10%/15% gain rules, memory margin formula). Record actual medians, IQR, peak RSS, min available RAM, API p95 latency, and decision (`selected` or `provisional T=4 / 4 GiB`) in `docs/VALIDATION.md`.
   - Command: `uv run --locked python -m scripts.benchmark --stage full --threads 2 4 6 --repetitions 3 --authorized-full-batch`
   - Note: If owner prefers to finish Days 26–28 first using labelled provisional `T=4 / 4 GiB`, `D26a/D26b` may proceed immediately and `L-G3b` can run right before `D28b`.
 
@@ -49,12 +49,12 @@ Work strictly in order, one task at a time.
 **Dependencies:** D25 accepted (done); for real California Housing demo, explicit one-time fetch via `scripts/fetch_examples.py`.
 **Files:** `scripts/fetch_examples.py`, `scripts/demo.py`, `experiments/configs/breast_cancer.json`, `experiments/configs/california_housing.json`, `tests/e2e/test_local_flow.py`, `README.md`, `docs/VALIDATION.md`.
 
-- [ ] **D26a (1.5 h + demo runtime):** Implement explicit opt-in offline dataset preparation (`uv run --locked python -m scripts.fetch_examples --dataset california-housing --accept-download`, never called during training) and reproducible demo runner (`scripts/demo.py`) with frozen configs in `experiments/configs/`. Run both named full-suite demos (`breast-cancer` and `california-housing`) at the measured (or labelled provisional `T=4 / 4 GiB`) settings: 5-fold CV across all 5 required families, Dummy baseline beaten on primary CV metric, MLP curves, MLflow + manifest checksums, full-train refit, one-time holdout evaluation, and offline ZIP report. Never tune on holdout or reevaluate a consumed scope.
+- [x] **D26a (1.5 h + demo runtime):** Implement explicit opt-in offline dataset preparation (`uv run --locked python -m scripts.fetch_examples --dataset california-housing --accept-download`, never called during training) and reproducible demo runner (`scripts/demo.py`) with frozen configs in `experiments/configs/`. Run both named full-suite demos (`breast-cancer` and `california-housing`) at the measured (or labelled provisional `T=4 / 4 GiB`) settings: 5-fold CV across all 5 required families, Dummy baseline beaten on primary CV metric, MLP curves, MLflow + manifest checksums, full-train refit, one-time holdout evaluation, and offline ZIP report. Never tune on holdout or reevaluate a consumed scope.
   - Commands:
     - `uv run --locked python -m scripts.fetch_examples --dataset california-housing --accept-download`
     - `uv run --locked python -m scripts.demo --dataset breast-cancer`
     - `uv run --locked python -m scripts.demo --dataset california-housing`
-- [ ] **D26b (1 h):** Implement `tests/e2e/test_local_flow.py` exercising the full backend workflow (`upload → configure → train → monitor → compare → inspect → freeze → final evaluate → report`) for both binary classification and regression fixtures. Update `README.md` with only commands verified on Windows, offline cache instructions, accurate current status, known limits, and educational protocol.
+- [x] **D26b (1 h):** Implement `tests/e2e/test_local_flow.py` exercising the full backend workflow (`upload → configure → train → monitor → compare → inspect → freeze → final evaluate → report`) for both binary classification and regression fixtures. Update `README.md` with only commands verified on Windows, offline cache instructions, accurate current status, known limits, and educational protocol.
   - Acceptance: `uv run --locked --no-sync pytest tests/e2e/test_local_flow.py -q` passes cleanly with zero skips; every README command verified on Windows.
 
 ### Task 3 — Day 27: Full Regression Gate & P0 Fixes (`D27`)
@@ -86,15 +86,15 @@ Work strictly in order, one task at a time.
 | P0.2 Training-only profiling | `test_profile.py`, `upload.spec.ts` | Verified |
 | P0.3 Holdout split & isolation | `test_splits.py`, `test_holdout_gate.py`, `test_finalization.py` | Verified |
 | P0.4 Fold-local preprocessing & guards | `test_preprocessing.py`, `test_resource_estimates.py`, `test_mlp_leakage.py` | Verified |
-| P0.5 Classical model families (4 × 2 tasks) | `test_classical_models.py`, `test_classical_suite.py` + **D26a demos** | Code verified; D26a demo pending |
-| P0.6 CPU PyTorch MLP & curves | `test_mlp.py`, `test_mlp_leakage.py`, `test_mlp_cv.py`, `comparison.spec.ts` + **D26a demos** | Code verified; D26a demo pending |
+| P0.5 Classical model families (4 × 2 tasks) | `test_classical_models.py`, `test_classical_suite.py` + `D26a` demos | Verified |
+| P0.6 CPU PyTorch MLP & curves | `test_mlp.py`, `test_mlp_leakage.py`, `test_mlp_cv.py`, `comparison.spec.ts` + `D26a` demos | Verified |
 | P0.7 Evaluation metrics, null reasons & timing | `test_metrics.py`, `test_cv_protocol.py`, `comparison.spec.ts` | Verified |
-| P0.8 Local MLflow & immutable manifests | `test_tracking.py`, `test_reproducibility.py` + **D26a demos** | Code verified; D26a demo pending |
+| P0.8 Local MLflow & immutable manifests | `test_tracking.py`, `test_reproducibility.py` + `D26a` demos | Verified |
 | P0.9 CV-only leaderboard | `test_leaderboard.py`, `comparison.spec.ts` | Verified |
 | P0.10 Separate durable Windows worker | `test_job_repository.py`, `test_worker_spawn.py`, `test_worker_lifecycle.py`, `test_local_runtime.py`, `jobs.spec.ts`, `monitor.spec.ts` | Verified |
-| P0.11 Final refit, one-time holdout & audit | `test_refit.py`, `test_finalization.py`, `test_retention.py`, `finalization.spec.ts` + **D26a demos** | Code verified; D26a demo pending |
-| P0.12 Full local dashboard & offline report | `test_reports.py`, all 5 Playwright specs + **D26b E2E** | UI verified; D26b E2E pending |
-| P0.13 Critical tests, demos & docs | Full sequential `pytest` + Playwright + **D26–D28** | Pending D26–D28 |
+| P0.11 Final refit, one-time holdout & audit | `test_refit.py`, `test_finalization.py`, `test_retention.py`, `finalization.spec.ts` + `D26a` demos | Verified |
+| P0.12 Full local dashboard & offline report | `test_reports.py`, all 5 Playwright specs + `tests/e2e/test_local_flow.py` | Verified |
+| P0.13 Critical tests, demos & docs | Full sequential `pytest` + Playwright + `D27–D28` | Pending D27–D28 |
 
 ## Key Decision Log
 

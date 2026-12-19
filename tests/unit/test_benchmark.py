@@ -336,11 +336,263 @@ def test_get_benchmark_provenance_includes_untracked_digest():
     assert len(prov["untracked_files_digest"]) == 64
 
 
-def test_authorized_batch_remains_blocked_until_collector_evidence_is_safe(tmp_path):
-    from scripts.benchmark import run_full_benchmark
-    with pytest.raises(RuntimeError, match='collector review'):
+def test_full_benchmark_requires_collector_lock_even_when_authorized(tmp_path):
+    from scripts.benchmark import FullCollectorGuardError, run_full_benchmark
+
+    with pytest.raises(FullCollectorGuardError, match="lock ownership"):
         run_full_benchmark([2, 4, 6], 3, tmp_path, authorized=True)
     assert not list(tmp_path.iterdir())
+
+
+def test_authorized_full_cli_runs_cleanly_with_sqlite_lock_and_checkpointing(tmp_path, monkeypatch):
+    import sqlite3
+    from types import SimpleNamespace
+    import pandas as pd
+    import sklearn.datasets as sk_datasets
+    from scripts import benchmark, profile_hardware
+
+    monkeypatch.setattr(
+        sys, "argv",
+        ["benchmark", "--stage", "full", "--threads", "2", "--repetitions", "1", "--authorized-full-batch"],
+    )
+    monkeypatch.setattr(benchmark, "load_settings", lambda: SimpleNamespace(app_home=tmp_path))
+    monkeypatch.setattr(profile_hardware, "build_inventory", lambda _root: {"cpu": "stub"})
+    monkeypatch.setattr(profile_hardware, "_probe", lambda *_args: {"status": "observed", "value": ""})
+    monkeypatch.setattr(benchmark, "get_benchmark_provenance", lambda: {
+        "code": {"revision": "a" * 40, "dirty": False, "tracked_diff_sha256": "b" * 64},
+        "lock_sha256": "c" * 64,
+        "untracked_files": [],
+        "untracked_files_digest": "d" * 64,
+    })
+
+    bc_df = pd.DataFrame({"x": [0.1, 0.2, 0.3, 0.4], "target": [0, 1, 0, 1]})
+    h_df = pd.DataFrame({"x": [0.1, 0.2, 0.3, 0.4], "MedHouseVal": [1.0, 2.0, 3.0, 4.0]})
+    monkeypatch.setattr(sk_datasets, "load_breast_cancer", lambda **_k: SimpleNamespace(frame=bc_df))
+    monkeypatch.setattr(sk_datasets, "fetch_california_housing", lambda **_k: SimpleNamespace(frame=h_df))
+
+    settle_calls = []
+
+    def fake_settle(required_continuous_seconds=30.0, target_cpu_percent=20.0, max_wait_seconds=120.0, **_k):
+        settle_calls.append(required_continuous_seconds)
+        return {
+            "settled": True,
+            "confounded": False,
+            "settle_seconds": 0.01,
+            "continuous_quiescent_seconds": required_continuous_seconds,
+            "system_cpu_at_start": 5.0,
+            "target_cpu_percent": target_cpu_percent,
+            "required_continuous_seconds": required_continuous_seconds,
+        }
+
+    monkeypatch.setattr(benchmark, "settle_system", fake_settle)
+
+    orig_idle = benchmark.ApiProbeServer.measure_idle_baseline
+    monkeypatch.setattr(
+        benchmark.ApiProbeServer,
+        "measure_idle_baseline",
+        lambda self, num_probes=10, cadence_seconds=0.5: orig_idle(self, num_probes=2, cadence_seconds=0.05),
+    )
+
+    lock_observed_active = []
+    orig_launch = benchmark.launch_guarded_child
+    stub_worker = (
+        "import json, sys, time; from pathlib import Path; "
+        "from scripts.benchmark import await_start_permit; "
+        "await_start_permit(); "
+        "time.sleep(0.9); "
+        "workload, out_path = sys.argv[1], Path(sys.argv[2]); "
+        "payload = {'workload': workload, 'threads': 2, 'repetition': 0, "
+        "'wall_seconds': 0.9, 'import_seconds': 0.01, 'warmup_seconds': 0.01, "
+        "'dataset_hashes': {'raw_sha256': 'a'*64, 'canonical_sha256': 'b'*64, 'row_count': 4, 'byte_count': 10}, "
+        "'dataset_config_sha256': 'c'*64, "
+        "'split_hashes': {'manifest_sha256': 'd'*64, 'split_seed': 42, 'model_seed': 42, 'train_rows': 3, 'holdout_rows': 1}, "
+        "'fold_hashes': [{'fold_index': 0, 'fit_row_ids_sha256': 'e'*64, 'validation_row_ids_sha256': 'f'*64}], "
+        "'holdout_untouched': True, 'predictions_digest': '1'*64, 'complete': True}; "
+        "payload.update({'epochs_trained': 2, 'best_epoch': 1, 'best_loss': 0.5, 'optimizer_steps': 4}) "
+        "if workload == 'BC-small-MLP' else None; "
+        "out_path.write_text(json.dumps(payload), encoding='utf-8')"
+    )
+
+    def stub_launch(cmd, lock_path, checkpoint_path, active_trial, checkpoint_context, **kwargs):
+        with sqlite3.connect(tmp_path / "metadata.sqlite3") as db:
+            row = db.execute("SELECT count(*) FROM collector_admission").fetchone()[0]
+        lock_observed_active.append((lock_path.is_file(), row))
+        workload = cmd[cmd.index("--workload") + 1]
+        out_file = cmd[cmd.index("--output-file") + 1]
+        fast_cmd = [sys.executable, "-c", stub_worker, workload, out_file]
+        return orig_launch(fast_cmd, lock_path, checkpoint_path, active_trial, checkpoint_context, **kwargs)
+
+    monkeypatch.setattr(benchmark, "launch_guarded_child", stub_launch)
+
+    benchmark.main()
+
+    bench_dir = tmp_path / "benchmarks"
+    assert lock_observed_active == [(True, 1), (True, 1), (True, 1)]
+    assert settle_calls == [30.0, 30.0, 30.0]
+    assert not (bench_dir / "full.lock").exists()
+    with sqlite3.connect(tmp_path / "metadata.sqlite3") as db:
+        assert db.execute("SELECT count(*) FROM collector_admission").fetchone()[0] == 0
+
+    checkpoints = list(bench_dir.glob("checkpoint-full-*.json"))
+    assert len(checkpoints) == 1
+    ckpt = json.loads(checkpoints[0].read_text(encoding="utf-8"))
+    assert ckpt["status"] == "completed"
+    assert ckpt["completed_trials_count"] == 3
+
+    reports = list(bench_dir.glob("full-*.json"))
+    assert len(reports) == 1
+    report = json.loads(reports[0].read_text(encoding="utf-8"))
+    assert report["status"] == "completed"
+    assert report["protocol"]["total_measured_trials"] == 3
+    assert report["idle_baseline"]["is_valid"] is True
+    assert all(tr["status"] == "completed" for tr in report["trials"])
+    assert all(tr["probe_summary"]["is_valid"] is True for tr in report["trials"])
+
+
+def test_full_benchmark_marks_trial_ineligible_when_api_probe_fails(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    import pandas as pd
+    import psutil
+    import sklearn.datasets as sk_datasets
+    from apps.api.database.repository import JobRepository
+    from scripts import benchmark
+
+    bench_dir = tmp_path / "benchmarks"
+    bench_dir.mkdir()
+    lock_path = bench_dir / "full.lock"
+    repo = JobRepository(tmp_path / "metadata.sqlite3")
+    created = psutil.Process().create_time()
+    repo.reserve_collector(lock_path, "probe-fail-tok", os.getpid(), created)
+
+    monkeypatch.setattr(benchmark, "get_benchmark_provenance", lambda: {
+        "code": {"revision": "a" * 40, "dirty": False, "tracked_diff_sha256": "b" * 64},
+        "lock_sha256": "c" * 64,
+        "untracked_files": [],
+        "untracked_files_digest": "d" * 64,
+    })
+    bc_df = pd.DataFrame({"x": [0.1, 0.2, 0.3, 0.4], "target": [0, 1, 0, 1]})
+    h_df = pd.DataFrame({"x": [0.1, 0.2, 0.3, 0.4], "MedHouseVal": [1.0, 2.0, 3.0, 4.0]})
+    monkeypatch.setattr(sk_datasets, "load_breast_cancer", lambda **_k: SimpleNamespace(frame=bc_df))
+    monkeypatch.setattr(sk_datasets, "fetch_california_housing", lambda **_k: SimpleNamespace(frame=h_df))
+    monkeypatch.setattr(benchmark, "settle_system", lambda **_k: {
+        "settled": True, "confounded": False, "settle_seconds": 0.01,
+        "continuous_quiescent_seconds": 30.0, "system_cpu_at_start": 5.0,
+        "target_cpu_percent": 20.0, "required_continuous_seconds": 30.0,
+    })
+
+    orig_idle = benchmark.ApiProbeServer.measure_idle_baseline
+
+    def idle_then_fail_probes(self, num_probes=10, cadence_seconds=0.5):
+        baseline = orig_idle(self, num_probes=2, cadence_seconds=0.05)
+
+        class FailingClient:
+            def get(self, endpoint):
+                return SimpleNamespace(status_code=503)
+
+            def close(self):
+                pass
+
+        self._client.close()
+        self._client = FailingClient()
+        return baseline
+
+    monkeypatch.setattr(benchmark.ApiProbeServer, "measure_idle_baseline", idle_then_fail_probes)
+
+    orig_launch = benchmark.launch_guarded_child
+    stub_worker = (
+        "import json, sys, time; from pathlib import Path; "
+        "from scripts.benchmark import await_start_permit; "
+        "await_start_permit(); time.sleep(0.2); "
+        "workload, out_path = sys.argv[1], Path(sys.argv[2]); "
+        "out_path.write_text(json.dumps({'workload': workload, 'threads': 2, 'repetition': 0, "
+        "'wall_seconds': 0.2, 'import_seconds': 0.01, 'warmup_seconds': 0.01, "
+        "'holdout_untouched': True, 'complete': True}), encoding='utf-8')"
+    )
+
+    def stub_launch(cmd, lp, cp, active, ctx, **kwargs):
+        workload = cmd[cmd.index("--workload") + 1]
+        out_file = cmd[cmd.index("--output-file") + 1]
+        return orig_launch([sys.executable, "-c", stub_worker, workload, out_file], lp, cp, active, ctx, **kwargs)
+
+    monkeypatch.setattr(benchmark, "launch_guarded_child", stub_launch)
+
+    try:
+        report = benchmark.run_full_benchmark([2], 1, bench_dir, authorized=True)
+        assert len(report["trials"]) == 3
+        for tr in report["trials"]:
+            assert tr["probe_summary"]["failed_probes"] >= 1
+            assert tr["probe_summary"]["is_valid"] is False
+            assert tr["evidence_complete"] is False
+            assert tr["eligibility"]["is_eligible"] is False
+    finally:
+        repo.release_collector(lock_path, "probe-fail-tok", os.getpid(), created)
+
+
+def test_mlp_worker_counts_actual_optimizer_steps_not_batch_count(tmp_path, monkeypatch):
+    import argparse
+    from sklearn.datasets import load_breast_cancer
+    import ml.training.mlp_loop as mlp_loop
+    from scripts.benchmark import run_worker
+    from scripts.benchmark_policy import audit_work_equivalence
+
+    bc = load_breast_cancer(as_frame=True)
+    bc.frame.to_csv(tmp_path / "bc.csv", index=False)
+
+    real_step_calls = [0]
+    orig_create = mlp_loop.create_optimizer
+
+    def spy_create(*args, **kwargs):
+        opt = orig_create(*args, **kwargs)
+        orig_step = opt.step
+
+        def spied_step(*s_args, **s_kwargs):
+            real_step_calls[0] += 1
+            return orig_step(*s_args, **s_kwargs)
+
+        opt.step = spied_step
+        return opt
+
+    monkeypatch.setattr(mlp_loop, "create_optimizer", spy_create)
+    base_out = tmp_path / "base_mlp.json"
+    run_worker(argparse.Namespace(
+        workload="BC-small-MLP", threads=[2], repetition=0,
+        scratch_dir=str(tmp_path), output_file=str(base_out), model_seed=42, split_seed=42,
+    ))
+    base_data = json.loads(base_out.read_text(encoding="utf-8"))
+    assert base_data["optimizer_steps"] == real_step_calls[0]
+    assert base_data["optimizer_steps"] == base_data["epochs_trained"] * base_data["batches_per_epoch"]
+
+    orig_train_mlp = mlp_loop.train_mlp
+
+    def train_with_skipped_step(model, train_loader, val_loader=None, *, optimizer=None, **kwargs):
+        skipped = [False]
+        real_step = optimizer.step
+
+        def skip_once(*s_args, **s_kwargs):
+            if not skipped[0]:
+                skipped[0] = True
+                return None
+            return real_step(*s_args, **s_kwargs)
+
+        optimizer.step = skip_once
+        return orig_train_mlp(model, train_loader, val_loader, optimizer=optimizer, **kwargs)
+
+    monkeypatch.setattr(mlp_loop, "create_optimizer", orig_create)
+    monkeypatch.setattr(mlp_loop, "train_mlp", train_with_skipped_step)
+    mutated_out = tmp_path / "mutated_mlp.json"
+    run_worker(argparse.Namespace(
+        workload="BC-small-MLP", threads=[2], repetition=1,
+        scratch_dir=str(tmp_path), output_file=str(mutated_out), model_seed=42, split_seed=42,
+    ))
+    mutated_data = json.loads(mutated_out.read_text(encoding="utf-8"))
+    assert mutated_data["optimizer_steps"] == mutated_data["epochs_trained"] * mutated_data["batches_per_epoch"] - 1
+
+    audit = audit_work_equivalence([
+        {**base_data, "status": "completed"},
+        {**mutated_data, "status": "completed"},
+    ])
+    assert audit["passed"] is False
+    assert any("optimizer steps" in d.lower() for d in audit["discrepancies"])
 
 
 def test_full_cli_keeps_lock_when_collector_raises(tmp_path, monkeypatch):
@@ -365,15 +617,18 @@ def test_full_cli_keeps_lock_when_collector_raises(tmp_path, monkeypatch):
 
 
 def test_full_cli_guard_rejection_does_not_leave_lock(tmp_path, monkeypatch):
+    import sqlite3
     from types import SimpleNamespace
     from scripts import benchmark, profile_hardware
-    monkeypatch.setattr(sys, "argv", ["benchmark", "--stage", "full", "--authorized-full-batch"])
+    monkeypatch.setattr(sys, "argv", ["benchmark", "--stage", "full"])
     monkeypatch.setattr(benchmark, "load_settings", lambda: SimpleNamespace(app_home=tmp_path))
     monkeypatch.setattr(profile_hardware, "build_inventory", lambda _root: {})
     monkeypatch.setattr(profile_hardware, "_probe", lambda *_args: {"status": "observed", "value": ""})
-    with pytest.raises(RuntimeError, match="collector review"):
+    with pytest.raises(benchmark.FullCollectorGuardError, match="authorization"):
         benchmark.main()
     assert not (tmp_path / "benchmarks" / "full.lock").exists()
+    with sqlite3.connect(tmp_path / "metadata.sqlite3") as db:
+        assert db.execute("SELECT count(*) FROM collector_admission").fetchone()[0] == 0
 
 
 def test_full_cli_setup_failure_does_not_leave_lock(tmp_path, monkeypatch):
@@ -1118,45 +1373,31 @@ def test_monitor_interrupt_reaps_child_and_checkpoints_cancelled(tmp_path, monke
 
 
 def test_holdout_audit_blocks_slice_and_iter_access():
-    holdout_set = {5, 12}
+    from scripts.benchmark import _HoldoutAuditTuple
+
+    holdout_set = {5, 12, 19}
     holdout_accessed: list[int] = []
 
-    class TestHoldoutAuditTuple(tuple):
-        def __getitem__(self, idx):
-            if isinstance(idx, int):
-                if idx in holdout_set:
-                    holdout_accessed.append(idx)
-                    raise AssertionError(f"Holdout row {idx} accessed")
-            elif isinstance(idx, slice):
-                indices = range(len(self))[idx]
-                breached = [i for i in indices if i in holdout_set]
-                if breached:
-                    holdout_accessed.extend(breached)
-                    raise AssertionError(f"Holdout rows {breached} accessed via slice")
-            return super().__getitem__(idx)
-
-        def __iter__(self):
-            for i in range(len(self)):
-                if i in holdout_set:
-                    holdout_accessed.append(i)
-                    raise AssertionError(f"Holdout row {i} accessed via iter")
-                yield super().__getitem__(i)
-
-    t = TestHoldoutAuditTuple(range(20))
+    t = _HoldoutAuditTuple(range(20), holdout_set, holdout_accessed)
     # Non-holdout accesses succeed
     assert t[0] == 0
     assert t[1:4] == (1, 2, 3)
 
-    # Int holdout access blocked
-    with pytest.raises(AssertionError, match="Holdout row 5"):
+    # Positive int holdout access blocked
+    with pytest.raises(AssertionError, match="row 5"):
         _ = t[5]
     assert 5 in holdout_accessed
+
+    # Negative int holdout access blocked
+    with pytest.raises(AssertionError, match="row 19"):
+        _ = t[-1]
+    assert 19 in holdout_accessed
 
     # Slice holdout access blocked
     with pytest.raises(AssertionError, match="slice"):
         _ = t[4:8]
-    assert len(holdout_accessed) >= 2
+    assert len(holdout_accessed) >= 3
 
     # Iteration holdout access blocked
-    with pytest.raises(AssertionError, match="iter"):
+    with pytest.raises(AssertionError, match="iteration"):
         list(t)

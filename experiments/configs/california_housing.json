@@ -1,0 +1,52 @@
+{
+  "schema_version": 1,
+  "dataset_key": "california-housing",
+  "dataset_name": "California Housing",
+  "csv_filename": "california_housing.csv",
+  "source": "sklearn.datasets.fetch_california_housing",
+  "requires_download": true,
+  "task_type": "regression",
+  "target_column": "MedHouseVal",
+  "positive_label": null,
+  "acknowledge_duplicates": false,
+  "features": [
+    { "name": "MedInc", "dtype": "numeric" },
+    { "name": "HouseAge", "dtype": "numeric" },
+    { "name": "AveRooms", "dtype": "numeric" },
+    { "name": "AveBedrms", "dtype": "numeric" },
+    { "name": "Population", "dtype": "numeric" },
+    { "name": "AveOccup", "dtype": "numeric" },
+    { "name": "Latitude", "dtype": "numeric" },
+    { "name": "Longitude", "dtype": "numeric" }
+  ],
+  "primary_metric": "rmse",
+  "metric_direction": "minimize",
+  "model_families": [
+    "dummy",
+    "ridge",
+    "random_forest",
+    "hist_gradient_boosting",
+    "mlp"
+  ],
+  "holdout_fraction": 0.2,
+  "cv_folds": 5,
+  "split_seed": 42,
+  "model_seed": 42,
+  "mlp_baseline": {
+    "hidden_dims": [64, 32],
+    "activation": "ReLU",
+    "optimizer": "Adam",
+    "learning_rate": 0.001,
+    "batch_size": 32,
+    "early_stopping_patience": 10,
+    "min_delta": 1e-6,
+    "max_epochs": 100,
+    "loss": "MSELoss"
+  },
+  "resource_policy": {
+    "compute_threads": 4,
+    "memory_limit_gib": 4,
+    "child_rss_bytes": 4294967296,
+    "resource_policy_status": "provisional"
+  }
+}
