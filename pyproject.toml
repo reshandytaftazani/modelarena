@@ -1,8 +1,29 @@
 [project]
 name = "modelarena"
 version = "0.1.0"
-description = "Local CPU-only, leakage-safe tabular ML experiments"
+description = "Local CPU-only, leakage-safe tabular ML experimentation and evaluation platform"
+readme = "README.md"
+license = { file = "LICENSE" }
 requires-python = ">=3.12,<3.13"
+keywords = [
+    "machine-learning",
+    "tabular-data",
+    "cross-validation",
+    "reproducibility",
+    "scikit-learn",
+    "pytorch",
+    "mlflow",
+    "fastapi",
+]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Developers",
+    "Intended Audience :: Education",
+    "License :: OSI Approved :: MIT License",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3.12",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
+]
 dependencies = [
     "fastapi==0.159.1",
     "pydantic==2.14.1",
@@ -19,6 +40,12 @@ dependencies = [
 
 [dependency-groups]
 dev = ["pytest==9.1.1", "httpx==0.28.1"]
+
+[project.urls]
+Homepage = "https://github.com/reshandytaftazani/modelarena"
+Repository = "https://github.com/reshandytaftazani/modelarena"
+Issues = "https://github.com/reshandytaftazani/modelarena/issues"
+Changelog = "https://github.com/reshandytaftazani/modelarena/blob/main/CHANGELOG.md"
 
 [tool.uv]
 package = false
