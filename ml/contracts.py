@@ -522,6 +522,53 @@ class DiagnosticPoint:
     residual: float | None = None
 
 
+MAX_IMPORTANCE_REPEATS = 10
+
+
+@dataclass(frozen=True, slots=True)
+class FeatureImportanceItem:
+    feature: str
+    mean: float
+    std: float
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.feature, str) or not self.feature.strip():
+            raise ValueError("Feature name must be nonempty")
+        if type(self.mean) not in (int, float) or not math.isfinite(self.mean):
+            raise ValueError("Feature importance mean must be finite")
+        if type(self.std) not in (int, float) or not math.isfinite(self.std) or self.std < 0:
+            raise ValueError("Feature importance std must be a nonnegative finite float")
+
+
+@dataclass(frozen=True, slots=True)
+class PermutationImportance:
+    """Validation-only permutation feature importance aggregated across outer folds."""
+
+    partition: str
+    metric: str
+    direction: str
+    repeats: int
+    seed: int
+    features: tuple[FeatureImportanceItem, ...]
+
+    def __post_init__(self) -> None:
+        if self.partition != "outer_validation_folds":
+            raise ValueError("Permutation importance must come from outer validation folds")
+        if not isinstance(self.metric, str) or not self.metric.strip():
+            raise ValueError("Metric name must be nonempty")
+        if self.direction not in ("maximize", "minimize"):
+            raise ValueError("Direction must be maximize or minimize")
+        if type(self.repeats) is not int or not 1 <= self.repeats <= MAX_IMPORTANCE_REPEATS:
+            raise ValueError(f"Permutation repeats must be an integer between 1 and {MAX_IMPORTANCE_REPEATS}")
+        _check_seed(self.seed, "permutation importance seed")
+        if not isinstance(self.features, tuple) or not self.features:
+            raise ValueError("Permutation importance requires at least one feature")
+        if any(not isinstance(item, FeatureImportanceItem) for item in self.features):
+            raise ValueError("Invalid feature importance record")
+        if len({item.feature for item in self.features}) != len(self.features):
+            raise ValueError("Feature importance names must be unique")
+
+
 @dataclass(frozen=True, slots=True)
 class OofDiagnostics:
     """Training-only display data; scalar metrics cover all OOF predictions."""
@@ -532,6 +579,7 @@ class OofDiagnostics:
     metrics: MetricBundle
     roc_curve: tuple[tuple[float, float], ...]
     pr_curve: tuple[tuple[float, float], ...]
+    permutation_importance: PermutationImportance | None = None
 
 
 @dataclass(frozen=True, slots=True)

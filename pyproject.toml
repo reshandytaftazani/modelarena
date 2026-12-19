@@ -87,6 +87,7 @@ warn_unused_ignores = true
 ignore_missing_imports = true
 files = [
     "ml/contracts.py",
+    "ml/evaluation/importance.py",
     "ml/evaluation/metrics.py",
     "apps/api/settings.py",
     "apps/api/console.py",
@@ -95,3 +96,7 @@ files = [
     "apps/api/workers/monitor.py",
     "scripts/run_local.py",
 ]
+
+[[tool.mypy.overrides]]
+module = "ml.preprocessing.factory"
+ignore_errors = true

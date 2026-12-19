@@ -24,6 +24,7 @@ import {
   ScatterChart,
   Scatter,
 } from "recharts";
+import { PermutationImportanceSection } from "./PermutationImportanceSection";
 
 interface CandidateInspectionProps {
   candidate: CandidateResponse | null;
@@ -123,6 +124,7 @@ export const CandidateInspection: React.FC<CandidateInspectionProps> = React.mem
   // Diagnostic metrics bundle & curves
   const diagnostics = candidate.diagnostics;
   const oofMetrics = diagnostics?.metrics;
+  const permImportance = diagnostics?.permutation_importance ?? null;
   const apMetric = oofMetrics?.metrics?.find(
     (m) => m.name === "average_precision",
   );
@@ -1029,6 +1031,9 @@ export const CandidateInspection: React.FC<CandidateInspectionProps> = React.mem
             </div>
           ) : null}
         </div>
+
+        {/* Validation-Only Permutation Feature Importance Section */}
+        <PermutationImportanceSection importance={permImportance} />
       </CardContent>
     </Card>
   );

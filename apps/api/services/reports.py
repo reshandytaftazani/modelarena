@@ -237,6 +237,159 @@ def _render_leaderboard_svg(ranked: list[dict], primary_metric: str, width: int 
     """
 
 
+def _render_permutation_importance_svg(importance: dict[str, Any], width: int = 620, max_features: int = 15) -> str:
+    """Render an inline SVG horizontal bar chart for validation-only permutation importance."""
+    items = importance.get("features") or []
+    if not items:
+        return ""
+    shown = items[:max_features]
+
+    row_h = 30
+    left = 170
+    right = 150
+    top = 20
+    bottom = 20
+    plot_w = width - left - right
+    plot_h = len(shown) * row_h
+    height = top + plot_h + bottom
+
+    lows = [0.0]
+    highs = [0.0]
+    for item in shown:
+        mean = item.get("mean")
+        std = item.get("std", 0.0) or 0.0
+        if mean is not None and math.isfinite(mean):
+            lows.append(mean - std if math.isfinite(std) else mean)
+            highs.append(mean + std if math.isfinite(std) else mean)
+
+    min_val = min(lows)
+    max_val = max(highs)
+    if max_val == min_val:
+        max_val = min_val + 1.0
+    else:
+        pad = (max_val - min_val) * 0.08
+        if min_val < 0.0:
+            min_val -= pad
+        max_val += pad
+
+    def to_x(val: float) -> float:
+        return left + ((val - min_val) / (max_val - min_val)) * plot_w
+
+    zero_x = to_x(0.0)
+    bars = []
+    for idx, item in enumerate(shown):
+        name = str(item.get("feature", ""))
+        display_name = name if len(name) <= 22 else name[:19] + "..."
+        mean = item.get("mean")
+        std = item.get("std", 0.0)
+        y = top + idx * row_h + 5
+        bar_h = 18
+
+        bars.append(f"<rect x='{left}' y='{y}' width='{plot_w}' height='{bar_h}' fill='#f8fafc' rx='2'/>")
+        if mean is not None and math.isfinite(mean):
+            mx = to_x(mean)
+            bar_x = min(zero_x, mx)
+            bar_w = max(1.5, abs(mx - zero_x))
+            color = "#2563eb" if mean >= 0 else "#f97316"
+            bars.append(f"<rect x='{bar_x:.1f}' y='{y}' width='{bar_w:.1f}' height='{bar_h}' fill='{color}' rx='2'/>")
+
+            if std is not None and math.isfinite(std) and std > 0:
+                e1 = max(left, to_x(mean - std))
+                e2 = min(left + plot_w, to_x(mean + std))
+                cy = y + bar_h / 2
+                bars.append(f"<line x1='{e1:.1f}' y1='{cy:.1f}' x2='{e2:.1f}' y2='{cy:.1f}' stroke='#0f172a' stroke-width='1.3'/>")
+                bars.append(f"<line x1='{e1:.1f}' y1='{y + 4}' x2='{e1:.1f}' y2='{y + bar_h - 4}' stroke='#0f172a' stroke-width='1.3'/>")
+                bars.append(f"<line x1='{e2:.1f}' y1='{y + 4}' x2='{e2:.1f}' y2='{y + bar_h - 4}' stroke='#0f172a' stroke-width='1.3'/>")
+
+            val_text = f"{mean:+.4f} ±{std:.4f}" if (std is not None and math.isfinite(std)) else f"{mean:+.4f}"
+            bars.append(f"<text x='{left + plot_w + 8:.1f}' y='{y + 13}' font-size='10' fill='#334155'>{val_text}</text>")
+
+        bars.append(f"<text x='{left - 8}' y='{y + 13}' font-size='11' fill='#1e293b' text-anchor='end' font-weight='600'>{_h(display_name)}</text>")
+
+    return f"""
+    <svg viewBox="0 0 {width} {height}" class="chart-svg">
+      <rect x="0" y="0" width="{width}" height="{height}" fill="#ffffff" rx="4"/>
+      {''.join(bars)}
+      <line x1="{zero_x:.1f}" y1="{top}" x2="{zero_x:.1f}" y2="{top + plot_h}" stroke="#64748b" stroke-width="1"/>
+    </svg>
+    """
+
+
+def _render_permutation_importance_section(candidates: list[dict[str, Any]], ranked: list[dict[str, Any]]) -> str:
+    """Render validation-only permutation importance subcards for candidates that recorded it."""
+    cand_by_family = {c.get("family"): c for c in candidates}
+    ordered_families = [r.get("family") for r in ranked if r.get("family") in cand_by_family]
+    for c in candidates:
+        fam = c.get("family")
+        if fam not in ordered_families:
+            ordered_families.append(fam)
+
+    blocks = []
+    for fam in ordered_families:
+        cand = cand_by_family.get(fam, {})
+        diag = cand.get("diagnostics") or {}
+        imp = diag.get("permutation_importance")
+        if not imp or not imp.get("features"):
+            continue
+        metric_name = imp.get("metric", "")
+        partition = imp.get("partition", "outer_validation_folds")
+        repeats = imp.get("repeats", "")
+        seed = imp.get("seed", "")
+        svg = _render_permutation_importance_svg(imp)
+        total_feat_count = len(imp["features"])
+        trunc_note = (
+            f"<p class='text-muted' style='font-size: 11px; color: var(--muted);'>"
+            f"Showing top 15 of {total_feat_count} features in chart; all {total_feat_count} features are listed below."
+            f"</p>"
+            if total_feat_count > 15 else ""
+        )
+        rows = []
+        for item in imp["features"]:
+            rows.append(
+                f"<tr>"
+                f"<td><code>{_h(item.get('feature', ''))}</code></td>"
+                f"<td class='num'>{_format_delta(item.get('mean'))}</td>"
+                f"<td class='num'>{_format_metric_val(item.get('std'))}</td>"
+                f"</tr>"
+            )
+        blocks.append(
+            f"""
+            <div class="subcard">
+              <h4>{_h(fam)} &mdash; Permutation Importance ({_h(metric_name)})</h4>
+              <p class="text-muted" style="font-size: 12px; color: var(--muted);">
+                Partition: <code>{_h(partition)}</code> &bull; Repeats: {_h(repeats)} &bull; Seed: {_h(seed)}
+              </p>
+              {trunc_note}
+              {svg}
+              <table>
+                <thead>
+                  <tr>
+                    <th>Feature</th>
+                    <th class="num">Mean Drop (&Delta; {_h(metric_name)})</th>
+                    <th class="num">Std (&plusmn;)</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {''.join(rows)}
+                </tbody>
+              </table>
+            </div>
+            """
+        )
+    if not blocks:
+        return ""
+    return f"""
+    <div class="subcard">
+      <h3>Validation-Only Permutation Feature Importance</h3>
+      <p style="font-size: 12px; color: var(--muted);">
+        Computed strictly on outer-validation folds using each fold's fitted preprocessor and model (holdout untouched).
+        Positive values indicate validation performance degradation when the feature is permuted.
+      </p>
+      {''.join(blocks)}
+    </div>
+    """
+
+
 def _render_confusion_matrix_html(cm: list[list[int]] | tuple[tuple[int, ...], ...]) -> str:
     """Render an HTML 2x2 confusion matrix."""
     if not cm or len(cm) != 2 or len(cm[0]) != 2 or len(cm[1]) != 2:
@@ -441,6 +594,8 @@ def generate_report_html(
               {curves_svg}
             </div>
             """
+
+    perm_importance_html = _render_permutation_importance_section(candidates, ranked)
 
     # Final holdout section
     if is_finalized:
@@ -736,6 +891,7 @@ def generate_report_html(
       </table>
 
       {mlp_curves_html}
+      {perm_importance_html}
     </div>
 
     <!-- Final Holdout Evaluation -->
@@ -998,6 +1154,7 @@ def _build_report(
                     "eligible": c.get("eligible"),
                     "total_seconds": c.get("total_seconds"),
                     "summary": c.get("summary", []),
+                    "permutation_importance": (c.get("diagnostics") or {}).get("permutation_importance"),
                 }
                 for c in cv_payload.get("candidates", [])
             ],

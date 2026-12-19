@@ -19,6 +19,12 @@ from ml.contracts import (
     TrainingContext, TrainingView,
 )
 from ml.data.splits import _config_digest, verify_manifest
+from ml.evaluation.importance import (
+    DEFAULT_IMPORTANCE_REPEATS,
+    MAX_IMPORTANCE_REPEATS,
+    aggregate_permutation_importance,
+    compute_fold_permutation_importance,
+)
 from ml.evaluation.metrics import metric_direction, oof_diagnostics, score_predictions
 from ml.models.classical import make_classical, model_families
 from ml.preprocessing.factory import FoldPreprocessor
@@ -143,12 +149,15 @@ def compare_candidates(context: TrainingContext, candidates: tuple[CandidateResu
 def evaluate_candidate(context: TrainingContext, config: RunConfig, *,
                        cancelled: Callable[[], bool] = lambda: False,
                        on_fold: Callable[[int, bool], None] = lambda _index, _finished: None,
-                       on_prediction_evidence: Callable[[int, tuple[DiagnosticPoint, ...], dict], None] | None = None) -> CandidateResult:
+                       on_prediction_evidence: Callable[[int, tuple[DiagnosticPoint, ...], dict], None] | None = None,
+                       importance_repeats: int = DEFAULT_IMPORTANCE_REPEATS) -> CandidateResult:
     """Fit a fresh guarded preprocessor and estimator on each outer-fit set."""
     from ml.training.classical_suite import SuiteCancelled
     started = perf_counter()
     if not isinstance(context, TrainingContext) or not isinstance(config, RunConfig):
         raise TypeError("TrainingContext and RunConfig required")
+    if type(importance_repeats) is not int or not 1 <= importance_repeats <= MAX_IMPORTANCE_REPEATS:
+        raise ValueError(f"Permutation repeats must be an integer between 1 and {MAX_IMPORTANCE_REPEATS}")
     view, split = context.training, context.split
     if (not verify_manifest(split) or view.row_ids != split.train_row_ids
             or _config_digest(view.config) != split.config_sha256 or config.split_seed != split.split_seed):
@@ -166,6 +175,7 @@ def evaluate_candidate(context: TrainingContext, config: RunConfig, *,
     positions = {row_id: index for index, row_id in enumerate(view.row_ids)}
     folds = []
     oof_points = []
+    fold_importances: list[dict[str, tuple[float, ...]] | None] = []
     is_hgb = config.family == "hist_gradient_boosting"
     is_mlp = config.family == "mlp"
     blas_threads = 1 if is_hgb else config.limits.compute_threads
@@ -176,6 +186,11 @@ def evaluate_candidate(context: TrainingContext, config: RunConfig, *,
     else:
         torch = None
         TrainingCancelled = SuiteCancelled
+
+    def _check_cancel() -> None:
+        if cancelled():
+            raise SuiteCancelled()
+
     with threadpool_limits(limits=blas_threads, user_api="blas"), \
             threadpool_limits(limits=omp_threads, user_api="openmp"):
         for frozen in split.folds:
@@ -206,20 +221,23 @@ def evaluate_candidate(context: TrainingContext, config: RunConfig, *,
                     scoring = True
                     stage_started = perf_counter()
                     validation = _subset(view, frozen.validation_row_ids, positions)
-                    encoded_validation = mlp_fold_res.preprocessor.transform(validation, dtype=np.float32)
+                    active_preprocessor = mlp_fold_res.preprocessor
+                    encoded_validation = active_preprocessor.transform(validation, dtype=np.float32)
                     mlp_fold_res.model.eval()
-                    with torch.inference_mode():
-                        raw_preds = mlp_fold_res.model(torch.from_numpy(encoded_validation)).squeeze(-1).numpy()
-                    if raw_preds.ndim == 0:
-                        raw_preds = np.expand_dims(raw_preds, 0)
-                    if not np.isfinite(raw_preds).all():
-                        raise ValueError("Model predictions must be finite")
-                    if task == TaskType.BINARY_CLASSIFICATION:
-                        score = torch.sigmoid(torch.from_numpy(raw_preds)).numpy().astype(np.float64)
-                        prediction = (score >= .5).astype(int)
-                    else:
-                        score = None
-                        prediction = raw_preds.astype(np.float64)
+
+                    def _predict_fold(x_encoded):
+                        with torch.inference_mode():
+                            raw_preds = mlp_fold_res.model(torch.from_numpy(x_encoded)).squeeze(-1).numpy()
+                        if raw_preds.ndim == 0:
+                            raw_preds = np.expand_dims(raw_preds, 0)
+                        if not np.isfinite(raw_preds).all():
+                            raise ValueError("Model predictions must be finite")
+                        if task == TaskType.BINARY_CLASSIFICATION:
+                            probs = torch.sigmoid(torch.from_numpy(raw_preds)).numpy().astype(np.float64)
+                            return (probs >= .5).astype(int), probs
+                        return raw_preds.astype(np.float64), None
+
+                    prediction, score = _predict_fold(encoded_validation)
                 else:
                     fit = _subset(view, frozen.fit_row_ids, positions)
                     validation = _subset(view, frozen.validation_row_ids, positions)
@@ -230,16 +248,22 @@ def evaluate_candidate(context: TrainingContext, config: RunConfig, *,
                     fit_seconds = perf_counter() - stage_started
                     scoring = True
                     stage_started = perf_counter()
-                    encoded_validation = preprocessor.transform(validation)
+                    active_preprocessor = preprocessor
+                    encoded_validation = active_preprocessor.transform(validation)
                     if task == TaskType.BINARY_CLASSIFICATION:
                         positive_column = np.flatnonzero(model.classes_ == 1)
                         if len(positive_column) != 1 or set(model.classes_) != {0, 1}:
                             raise ValueError("Fitting fold requires encoded labels 0 and 1")
-                        score = model.predict_proba(encoded_validation)[:, positive_column[0]]
-                        prediction = (score >= .5).astype(int)
+                        pos_idx = int(positive_column[0])
+
+                        def _predict_fold(x_encoded):
+                            probs = model.predict_proba(x_encoded)[:, pos_idx]
+                            return (probs >= .5).astype(int), probs
                     else:
-                        score = None
-                        prediction = model.predict(encoded_validation)
+                        def _predict_fold(x_encoded):
+                            return model.predict(x_encoded), None
+
+                    prediction, score = _predict_fold(encoded_validation)
                 metrics = score_predictions(task, validation.targets, prediction, score)
                 fold_points = tuple(DiagnosticPoint(
                     row_id, frozen.fold_index, float(truth), float(predicted),
@@ -252,6 +276,25 @@ def evaluate_candidate(context: TrainingContext, config: RunConfig, *,
                         raise ValueError("Prediction evidence callback is supported for classical candidates only")
                     on_prediction_evidence(frozen.fold_index, fold_points, model.get_params(deep=True))
                 score_seconds = perf_counter() - stage_started
+                try:
+                    baseline_primary = metrics.get(primary).value
+                    fold_imp = compute_fold_permutation_importance(
+                        task=task,
+                        primary_metric=primary,
+                        schema=view.config.features,
+                        preprocessor=active_preprocessor,
+                        encoded_validation=encoded_validation,
+                        validation_targets=validation.targets,
+                        predict_fn=_predict_fold,
+                        baseline_score=baseline_primary,
+                        fold_index=frozen.fold_index,
+                        model_seed=config.model_seed,
+                        repeats=importance_repeats,
+                        on_check_cancel=_check_cancel,
+                    )
+                except (ValueError, RuntimeError, ArithmeticError):
+                    fold_imp = None
+                fold_importances.append(fold_imp)
                 best_epoch = mlp_fold_res.training_result.best_epoch if mlp_fold_res else None
                 epochs_trained = mlp_fold_res.training_result.epochs_trained if mlp_fold_res else None
                 stop_reason = mlp_fold_res.training_result.stop_reason if mlp_fold_res else None
@@ -270,9 +313,11 @@ def evaluate_candidate(context: TrainingContext, config: RunConfig, *,
             except (TrainingCancelled, SuiteCancelled):
                 raise SuiteCancelled() from None
             except TimeoutError:
+                fold_importances.append(None)
                 folds.append(FoldResult(frozen.fold_index, frozen.validation_row_ids, "timeout", None,
                                         perf_counter() - stage_started, 0.0, "fold_timeout"))
             except (ValueError, RuntimeError, ArithmeticError):
+                fold_importances.append(None)
                 elapsed = perf_counter() - stage_started
                 if scoring:
                     score_seconds = elapsed
@@ -289,7 +334,7 @@ def evaluate_candidate(context: TrainingContext, config: RunConfig, *,
                                         fit_seconds, score_seconds, "fold_execution_failed", **metadata))
             finally:
                 # Do not retain previous fold matrices while allocating the next.
-                encoded_fit = encoded_validation = model = preprocessor = mlp_fold_res = None
+                encoded_fit = encoded_validation = model = preprocessor = active_preprocessor = mlp_fold_res = None
             on_fold(frozen.fold_index, True)
     result = CandidateResult(task, config.family, config.model_seed, split.manifest_sha256,
                              primary, direction, tuple(f.fold_index for f in split.folds),
@@ -302,4 +347,18 @@ def evaluate_candidate(context: TrainingContext, config: RunConfig, *,
             # A pooled diagnostic can overflow even when individual folds are
             # valid; never fabricate pooled values or affect fold-based ranking.
             diagnostics = None
+        if diagnostics is not None:
+            try:
+                perm_importance = aggregate_permutation_importance(
+                    task=task,
+                    primary_metric=primary,
+                    schema=view.config.features,
+                    fold_importances=fold_importances,
+                    repeats=importance_repeats,
+                    model_seed=config.model_seed,
+                )
+            except (ValueError, ArithmeticError):
+                perm_importance = None
+            if perm_importance is not None:
+                diagnostics = replace(diagnostics, permutation_importance=perm_importance)
     return replace(result, summary=summarize_candidate(result), diagnostics=diagnostics)

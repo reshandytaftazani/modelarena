@@ -1,11 +1,11 @@
 # ModelArena Implementation Plan
 
-> **CURRENT STATUS — 2026-12-20 (STAGE 1 `v0.1.x` COMPLETE — `V01X-1`, `V01X-2`, `V01X-3` VERIFIED)**
-> - **Verified Baseline (`main` @ `3422330` + Stage 1 `v0.1.x`):** All P0 requirements (P0.1–P0.13) and Stage 1 operational polish (`V01X-1` fast locked GitHub Actions CI, `V01X-2` optional 1-command loopback launcher `scripts/run_local.py`, `V01X-3` locked `ruff` `E9,F` + core-contract `mypy` gates) are complete and verified on Windows CPU (`uv lock --check`, `git diff --check`, `ruff check .`, `mypy` [8 source files], `392` unit tests passed [`0` skips], `233` targeted integration/parity tests passed [`0` skips], frontend production build passed [`84.58 kB` initial JS chunk], and live Windows 3-process startup/`Ctrl+C` teardown verified with `0` orphan processes and `0` stale `worker_presence`).
+> **CURRENT STATUS — 2026-12-20 (STAGE 2 `v0.2.0` IN PROGRESS — `P1.2` VERIFIED)**
+> - **Verified Baseline (`main` @ `d02766e` + Stage 2 `P1.2`):** All P0 requirements (P0.1–P0.13), Stage 1 operational polish (`V01X-1`–`V01X-3`), and Stage 2 `P1.2` (Validation-Only Permutation Feature Importance across outer CV folds, API candidate diagnostics, lazy-loaded `CandidateInspection`/`PermutationImportanceSection` UI, and offline ZIP reports) are complete and verified on Windows CPU (`ruff check .`, `mypy` [9 core files including `ml/evaluation/importance.py`], `26 passed` in `test_importance.py` + `test_importance_leakage.py` [`0` skips], `85 passed` in `test_reports.py` + fast-path parity unit tests [`0` skips], `79 passed` in CV/API/leaderboard/reproducibility integration tests [`0` skips], and frontend production build passed [`84.58 kB` initial JS chunk, `CandidateInspection` lazy chunk `27.26 kB`]).
 > - **Decision (2026-12-19): Light G3 adopted; OS-level Host Admission retired.** Uncommitted G3-2 OS-admission work was archived on local branch `archive/g3-admission` (`302593c`), and retired admission hooks/shims were removed from `main`.
-> - **Completed & accepted:** Days 1–28 (`G1`, `G2`, Light `G3`, `D26`, `D27`, `D28` / **G4 PASS**) + Post-G4 performance optimization, redundant-test consolidation, and fast-path parity hardening (`3422330`) + Stage 1 `v0.1.x` (`V01X-1`, `V01X-2`, `V01X-3`).
+> - **Completed & accepted:** Days 1–28 (`G1`, `G2`, Light `G3`, `D26`, `D27`, `D28` / **G4 PASS**) + Post-G4 performance optimization, redundant-test consolidation, and fast-path parity hardening (`3422330`) + Stage 1 `v0.1.x` (`V01X-1`, `V01X-2`, `V01X-3`) + Stage 2 `P1.2`.
 > - **Resource defaults:** `T=4` compute threads and `4 GiB` child RSS soft cap remain conservatively labelled **provisional** per `scripts/benchmark_policy.py` (27-trial `L-G3b` peak RSS `396.65 MiB`, min avail RAM `7.70 GiB`, max API p95 `51.79 ms`; `D28a` 5-min live check API p95 `16.92 ms`, UI p95 `3.93 ms`, min avail RAM `7.73 GiB`, peak worker tree RSS `785.55 MiB`).
-> - **Next up (strictly on owner request, one task ID at a time):** Start Stage 2 (`v0.2.0`) at **`P1.2`** (Validation-Only Permutation Feature Importance) in the **Post-G4 Ordered Execution Plan** below. Read the **Context Steering & Anti-Hallucination Guardrails** section before touching any code.
+> - **Next up (strictly on owner request, one task ID at a time):** Continue Stage 2 (`v0.2.0`) at **`P1.1`** (Nested `RandomizedSearchCV` `<= 12` Configs / Model) in the **Post-G4 Ordered Execution Plan** below. Read the **Context Steering & Anti-Hallucination Guardrails** section before touching any code.
 
 *(Full historical plan and legacy Day 1–25 prompts are preserved in Git history, local branch `archive/g3-admission`, and local gitignored `docs/archive/`.)*
 
@@ -167,7 +167,7 @@ Execute strictly **one task ID at a time** on owner request, in priority order u
 
 ### Stage 2 — `v0.2.0`: High-Value ML Capabilities
 
-- [ ] **P1.2 — Validation-Only Permutation Feature Importance:**
+- [x] **P1.2 — Validation-Only Permutation Feature Importance:**
   - **Goal:** Explain which features drive each model's CV score honestly without touching holdout data.
   - **Target files:** `ml/evaluation/importance.py`, `ml/contracts.py`, `apps/api/workers/execute.py`, `apps/api/services/reports.py`, `apps/web/src/features/inspection/`, `tests/unit/test_importance.py`, `tests/integration/test_importance_leakage.py`.
   - **Requirements:** Computed exclusively on outer-validation folds using each fold's fitted pipeline/model (`PoisonHoldout`-verified zero holdout access); deterministic seed; bounded repeat count; persisted in candidate diagnostics, displayed in lazy-loaded `CandidateInspection`, and included in offline ZIP reports (zero external assets).

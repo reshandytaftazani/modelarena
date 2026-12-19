@@ -468,3 +468,85 @@ def test_symlink_output_path_rejected(tmp_path):
 
     with pytest.raises(ValueError, match="Unsafe output path"):
         build_report(repo, prepared.experiment_id, output_path=symlink_path)
+
+
+def test_report_renders_and_escapes_permutation_importance(tmp_path):
+    repo, prepared, run, _ = prepared_fixture(tmp_path, TaskType.BINARY_CLASSIFICATION)
+    with repo._connection() as db:
+        job_row = db.execute(
+            "SELECT * FROM jobs WHERE experiment_id=? AND kind='cv' ORDER BY sequence DESC LIMIT 1",
+            (prepared.experiment_id,),
+        ).fetchone()
+        exp_row = db.execute(
+            "SELECT e.primary_metric, e.direction, c.dataset_id, d.raw_sha256, d.canonical_sha256 "
+            "FROM experiments e JOIN configurations c ON c.configuration_id=e.configuration_id "
+            "JOIN datasets d ON d.dataset_id=c.dataset_id WHERE e.experiment_id=?",
+            (prepared.experiment_id,),
+        ).fetchone()
+    owner = WorkerIdentity("test-worker", 1)
+    claimed = repo.claim_next(owner, kind="cv")
+    assert claimed is not None and claimed.job_id == job_row["job_id"]
+    primary_metric = exp_row["primary_metric"]
+    folds = [
+        {
+            "fold_index": i,
+            "validation_row_ids": list(prepared.context.split.folds[i].validation_row_ids),
+            "status": "completed",
+            "fit_seconds": 0.05,
+            "score_seconds": 0.01,
+            "metrics": {
+                "task": prepared.context.training.config.task.value,
+                "sample_count": len(prepared.context.split.folds[i].validation_row_ids),
+                "metrics": [{"name": primary_metric, "value": 0.85}],
+            },
+        }
+        for i in range(len(prepared.context.split.folds))
+    ]
+    perm_imp = {
+        "partition": "outer_validation_folds",
+        "metric": primary_metric,
+        "direction": exp_row["direction"],
+        "repeats": 5,
+        "seed": 42,
+        "features": [
+            {"feature": "signal_x", "mean": 0.21, "std": 0.03},
+            {"feature": "<script>alert(1)</script>", "mean": -0.02, "std": 0.01},
+        ],
+    }
+    payload = {
+        "observed_threadpools": [1],
+        "comparison": {
+            "ranked": [{"family": "logistic", "mean": 0.85, "std": 0.02, "mean_fit_seconds": 0.05, "baseline_delta": 0.15, "tied": False}],
+            "unranked": [],
+        },
+        "candidates": [
+            {
+                "family": "logistic",
+                "task": prepared.context.training.config.task.value,
+                "split_sha256": prepared.context.split.manifest_sha256,
+                "primary_metric": primary_metric,
+                "direction": exp_row["direction"],
+                "eligible": True,
+                "model_seed": 42,
+                "total_seconds": 0.3,
+                "run_config": asdict(replace(run, family="logistic", primary_metric=primary_metric)),
+                "summary": [{"name": primary_metric, "mean": 0.85, "std": 0.02, "valid_folds": 5}],
+                "folds": folds,
+                "diagnostics": {"partition": "out_of_fold_training", "permutation_importance": perm_imp},
+            }
+        ],
+    }
+    staged = stage_attempt(
+        repo.path.parent, claimed, prepared.context, run,
+        {"dataset_id": exp_row["dataset_id"], "raw_sha256": exp_row["raw_sha256"], "canonical_sha256": exp_row["canonical_sha256"]},
+        payload, telemetry={"wall_seconds": 0.5},
+    )
+    repo.finish_job(owner, claimed.job_id, claimed.attempt_id, state="completed", stage="completed", publication=staged)
+
+    verified = verify_report_zip(build_report(repo, prepared.experiment_id))
+    assert "Validation-Only Permutation Feature Importance" in verified["html"]
+    assert "outer_validation_folds" in verified["html"]
+    assert "signal_x" in verified["html"]
+    assert "<script>alert(1)</script>" not in verified["html"]
+    assert "&lt;script&gt;alert(1)&lt;/script&gt;" in verified["html"]
+    assert verified["metrics"]["cv_results"]["candidates"][0]["permutation_importance"] == perm_imp

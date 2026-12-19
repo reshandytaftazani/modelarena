@@ -164,6 +164,7 @@ def child_main(
                 result = _probe(checked, queue, compute_threads, cancel_event)
             elif workload == "classical":
                 from dataclasses import asdict
+                from ml.evaluation.importance import DEFAULT_IMPORTANCE_REPEATS
                 from ml.training.classical_suite import SuiteCancelled, evaluate_classical_suite
                 from ml.training.cv import compare_candidates
 
@@ -193,6 +194,7 @@ def child_main(
                         context, run, cancelled=cancel_event.is_set if cancel_event is not None else lambda: False,
                         include_mlp=True,
                         on_progress=progress,
+                        importance_repeats=DEFAULT_IMPORTANCE_REPEATS,
                     )
                 except SuiteCancelled:
                     return

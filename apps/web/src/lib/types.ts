@@ -224,6 +224,21 @@ export interface DiagnosticPoint {
   residual?: number | null;
 }
 
+export interface FeatureImportanceItem {
+  feature: string;
+  mean: number;
+  std: number;
+}
+
+export interface PermutationImportance {
+  partition: string;
+  metric: string;
+  direction: "maximize" | "minimize";
+  repeats: number;
+  seed: number;
+  features: FeatureImportanceItem[];
+}
+
 export interface OofDiagnostics {
   partition: string;
   sample_count: number;
@@ -231,6 +246,7 @@ export interface OofDiagnostics {
   metrics: MetricBundle;
   roc_curve: [number, number][];
   pr_curve: [number, number][];
+  permutation_importance?: PermutationImportance | null;
 }
 
 export interface CandidateResponse {

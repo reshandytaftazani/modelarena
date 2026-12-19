@@ -213,6 +213,22 @@ class FoldPreprocessor:
         self._capture_fit_frame = False
         self._pending_fit_frame: tuple[TrainingView, pd.DataFrame] | None = None
 
+    @property
+    def is_fitted(self) -> bool:
+        return self._fitted
+
+    @property
+    def fitted_schema(self) -> FeatureSchema:
+        if not self._fitted:
+            raise ValueError("Preprocessor must be fitted before reading schema")
+        return self._config.features
+
+    @property
+    def encoded_width(self) -> int:
+        if not self._fitted:
+            raise ValueError("Preprocessor must be fitted before reading width")
+        return self._width
+
     def fit(self, data: TrainingView) -> "FoldPreprocessor":
         self._fitted = False
         self._pending_fit_frame = None
