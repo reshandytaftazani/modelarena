@@ -25,6 +25,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 import logging
 import multiprocessing
+from multiprocessing.connection import wait as mp_wait
 import os
 import secrets
 from queue import Empty
@@ -87,9 +88,7 @@ class WorkerSupervisor:
         poll_seconds: float = DEFAULT_POLL_SECONDS,
         owner_token: str = "supervisor",
         generation: int | None = None,
-        admission_context=None,
         reconcile_tracking=None,
-        execution_body=None,
         prepare_input=None,
     ) -> None:
         if not isinstance(repository, JobRepository):
@@ -98,9 +97,7 @@ class WorkerSupervisor:
         if not isinstance(limits, ResourceLimits):
             raise ValueError("limits must be ResourceLimits")
         self.repository = repository
-        self.admission_context = admission_context
         self._reconcile_tracking = reconcile_tracking
-        self._execution_body = execution_body
         self._prepare_input = prepare_input
         self.limits = limits
         self.workload = control.check_workload(workload)
@@ -139,13 +136,6 @@ class WorkerSupervisor:
     # -- public API ---------------------------------------------------------
     def run_once(self) -> JobRecord | None:
         """Claim the oldest queued job, execute it in a child and publish a result."""
-        context = self.admission_context
-        if context is not None or self.repository.coordinated:
-            from apps.api.workers.admission_context import require_context
-            from apps.api.workers.admission import Phase, Blocked
-            require_context(context, Phase.RESERVED, role="supervisor")
-            if context.repository is not self.repository:
-                raise Blocked("LOCAL_REPOSITORY_MISMATCH")
         self.last_child_pid = None
         self.child_exit_code = None
         self.last_result = None
@@ -162,10 +152,7 @@ class WorkerSupervisor:
         else:
             reconcile_orphans = self._reconcile_tracking
         try:
-            if context is not None:
-                context.external_call("tracking_reconciliation", lambda: reconcile_orphans(self.repository))
-            else:
-                reconcile_orphans(self.repository)
+            reconcile_orphans(self.repository)
         except Exception:
             # Do not start another attempt while cross-store recovery is unknown.
             logger.warning("Tracking reconciliation unavailable; worker remains idle")
@@ -178,32 +165,19 @@ class WorkerSupervisor:
                   else "finalization" if self.workload == "finalization" else "cv"),
         )
         if claimed is None:
-            if context is not None:
-                context.release()
             return None
         if not claimed.attempt_id:  # pragma: no cover - claim always stamps one
             raise RuntimeError("Claimed job has no attempt identity")
         logger.info("Supervisor claimed job %s", claimed.job_id)
-        result = self._execute(claimed)
-        if context is not None:
-            context.quiesce()
-            context.release()
-        return result
+        return self._execute(claimed)
 
     # -- execution ----------------------------------------------------------
     def _execute(self, job: JobRecord) -> JobRecord:
-        if self.admission_context is not None:
-            from apps.api.workers.admission_context import require_context
-            from apps.api.workers.admission import Phase
-            require_context(self.admission_context, Phase.LOCAL_READY)
         assert job.attempt_id is not None
         try:
             self.repository.record_progress(self.owner, job.job_id, "starting")
             if self._prepare_input is not None:
-                if self.admission_context is not None:
-                    self.admission_context.external_call("prepare_input", lambda: self._prepare_input(self.repository, job))
-                else:
-                    self._prepare_input(self.repository, job)
+                self._prepare_input(self.repository, job)
             elif job.kind == "finalization":
                 import json
                 from apps.api.services.workflow import load_refit_experiment
@@ -270,10 +244,6 @@ class WorkerSupervisor:
         return self._publish(job, job.attempt_id, outcome)
 
     def _publish(self, job: JobRecord, attempt_id: str, outcome: _Outcome) -> JobRecord:
-        if self.admission_context is not None:
-            from apps.api.workers.admission_context import require_context
-            from apps.api.workers.admission import Phase
-            require_context(self.admission_context, Phase.RUNNING)
         # Telemetry is diagnostics, not the result, so it is validated before the
         # terminal transaction. A value the audit trail cannot render must not
         # abort publication and strand the job in ``running`` holding the slot.
@@ -294,8 +264,6 @@ class WorkerSupervisor:
                     telemetry=telemetry,
                 )
             else:
-                if self.admission_context is not None:
-                    return self.admission_context.external_call("finalization_terminal", lambda: self._finalization_terminal(job, attempt_id, outcome))
                 return self._finalization_terminal(job, attempt_id, outcome)
         if outcome.state == "completed" and self.workload == "classical":
             try:
@@ -370,12 +338,6 @@ class WorkerSupervisor:
         return telemetry
 
     def _spawn_and_wait(self, job: JobRecord, attempt_id: str) -> _Outcome:
-        admission = self.admission_context
-        if admission is not None:
-            from apps.api.workers.admission_context import require_context, ChildChannel
-            from apps.api.workers.admission import Phase
-            require_context(admission, Phase.LOCAL_READY)
-            admission.spawn_intent()
         context = multiprocessing.get_context("spawn")
         messages = context.Queue()
         if job.kind == "finalization":
@@ -398,19 +360,6 @@ class WorkerSupervisor:
                             if self.classical_input is not None else {})
         self._cancel_event = context.Event()
         start_event = context.Event()
-        parent_admission, child_admission = context.Pipe() if admission is not None else (None, None)
-        parent_input = child_input = None
-        prepared_payload = {}
-        if admission is not None:
-            for key in ("classical_input", "finalization_input"):
-                value = child_kwargs.pop(key, None)
-                if value is not None:
-                    prepared_payload[key] = value
-            if prepared_payload:
-                child_input, parent_input = context.Pipe(duplex=False)
-                child_kwargs["input_channel"] = child_input
-            child_kwargs["metadata_identity"] = admission.record["identity"]
-            child_kwargs.update(admission_channel=ChildChannel(child_admission, attempt_id), work_body=self._execution_body)
         process = context.Process(
             target=execute.child_main,
             args=(job.job_id, attempt_id, self._child_limits(), target_workload,
@@ -422,11 +371,6 @@ class WorkerSupervisor:
         sampler: monitor.ChildSampler | None = None
         try:
             process.start()
-            if child_admission is not None:
-                child_admission.close()
-                if child_input is not None:
-                    child_input.close()
-                admission.observe_spawn(process)
             if child_fold is not None:
                 child_fold.close()
             if child_eval is not None:
@@ -435,11 +379,6 @@ class WorkerSupervisor:
             self._child_created = monitor.process_creation_time(process.pid)
             self.repository.record_child(self.owner, job.job_id, attempt_id,
                                          process.pid, self._child_created)
-            if admission is not None:
-                admission.authorize(process, parent_admission, attempt_id)
-                if parent_input is not None:
-                    parent_input.send(prepared_payload)
-                    parent_input.close()
             start_event.set()
             logger.info("Spawned execution child pid=%s", process.pid)
             # A child that dies before psutil can read its creation time stays
@@ -459,12 +398,6 @@ class WorkerSupervisor:
                 process.join(5.0)
             raise
         finally:
-            if parent_admission is not None:
-                parent_admission.close()
-            if parent_input is not None:
-                parent_input.close()
-            if child_input is not None:
-                child_input.close()
             self._shutdown(process, messages, sampler)
             if parent_fold is not None:
                 parent_fold.close()
@@ -509,8 +442,6 @@ class WorkerSupervisor:
             # Never free the slot merely because cleanup failed. Reconciliation
             # requires proof of death, including when identity was inaccessible.
             raise ConflictError("Execution child is still alive or unverified")
-        if self.admission_context is not None:
-            self.admission_context._fault("child_exit")
 
     def _child_limits(self) -> dict[str, object]:
         """Only settings the child actually applies; it never enforces its own cap.
@@ -563,13 +494,6 @@ class WorkerSupervisor:
                                 logger.warning("start_evaluation failed: %s", e)
                                 self._evaluation_pipe.send(("error", None))
                                 return _Outcome("failed", "failed", "evaluation_start_failed")
-                        elif eval_msg[0] == "consume_holdout" and self.admission_context is not None:
-                            if evaluation_capability is None or eval_msg[1] != evaluation_capability:
-                                self._evaluation_pipe.send(("error", None))
-                                return _Outcome("failed", "failed", "evaluation_start_failed")
-                            fin = self.repository.consume_holdout_authorization(evaluation_capability)
-                            evaluation_capability = None
-                            self._evaluation_pipe.send(("holdout_authorized", fin))
                         elif eval_msg[0] == "staged":
                             self._staged_finalization = (eval_msg[1], eval_msg[2], self.finalization_input[3]["finalization_id"])
                 except EOFError:
@@ -723,7 +647,25 @@ class WorkerSupervisor:
                 self.repository.heartbeat(self.owner, job.job_id)
                 last_heartbeat = now
 
-            sleep(min(self.poll_seconds, DEFAULT_CANCEL_SECONDS))
+            wait_timeout = min(self.poll_seconds, DEFAULT_CANCEL_SECONDS)
+            wait_handles = []
+            if self._evaluation_pipe is not None:
+                wait_handles.append(self._evaluation_pipe)
+            if self._fold_pipe is not None and not fold_closed:
+                wait_handles.append(self._fold_pipe)
+            sentinel = getattr(process, "sentinel", None)
+            if sentinel is not None:
+                wait_handles.append(sentinel)
+            reader = getattr(messages, "_reader", None)
+            if reader is not None:
+                wait_handles.append(reader)
+            if wait_handles:
+                try:
+                    mp_wait(wait_handles, timeout=wait_timeout)
+                except (OSError, ValueError):
+                    sleep(wait_timeout)
+            else:
+                sleep(wait_timeout)
 
 
 def _interval(value: object, name: str, minimum: float, maximum: float) -> float:

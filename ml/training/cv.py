@@ -12,7 +12,6 @@ from time import perf_counter
 from typing import Callable
 
 import numpy as np
-import torch
 from threadpoolctl import threadpool_limits
 
 from ml.contracts import (
@@ -23,7 +22,12 @@ from ml.data.splits import _config_digest, verify_manifest
 from ml.evaluation.metrics import metric_direction, oof_diagnostics, score_predictions
 from ml.models.classical import make_classical, model_families
 from ml.preprocessing.factory import FoldPreprocessor
-from ml.training.mlp_loop import MLPFoldResult, TrainingCancelled, derive_fold_seed, train_mlp_fold
+
+
+def train_mlp_fold(*args, **kwargs):
+    """Lazy wrapper keeping PyTorch unimported for classical-only paths."""
+    from ml.training.mlp_loop import train_mlp_fold as _train_mlp_fold
+    return _train_mlp_fold(*args, **kwargs)
 
 
 def _subset(view: TrainingView, ids: tuple[int, ...], positions: dict[int, int]) -> TrainingView:
@@ -162,8 +166,18 @@ def evaluate_candidate(context: TrainingContext, config: RunConfig, *,
     positions = {row_id: index for index, row_id in enumerate(view.row_ids)}
     folds = []
     oof_points = []
-    with threadpool_limits(limits=config.limits.compute_threads, user_api="blas"), \
-            threadpool_limits(limits=1, user_api="openmp"):
+    is_hgb = config.family == "hist_gradient_boosting"
+    is_mlp = config.family == "mlp"
+    blas_threads = 1 if is_hgb else config.limits.compute_threads
+    omp_threads = config.limits.compute_threads if is_hgb else 1
+    if is_mlp:
+        import torch
+        from ml.training.mlp_loop import TrainingCancelled
+    else:
+        torch = None
+        TrainingCancelled = SuiteCancelled
+    with threadpool_limits(limits=blas_threads, user_api="blas"), \
+            threadpool_limits(limits=omp_threads, user_api="openmp"):
         for frozen in split.folds:
             if cancelled():
                 # Never translate cancellation into a failed fold or publish a partial candidate.
@@ -174,7 +188,7 @@ def evaluate_candidate(context: TrainingContext, config: RunConfig, *,
             scoring = False
             mlp_fold_res = None
             try:
-                if config.family == "mlp":
+                if is_mlp:
                     test_block = os.environ.get("_MODELARENA_TEST_MLP_BLOCK_SECONDS")
                     if test_block:
                         import time
@@ -194,7 +208,7 @@ def evaluate_candidate(context: TrainingContext, config: RunConfig, *,
                     validation = _subset(view, frozen.validation_row_ids, positions)
                     encoded_validation = mlp_fold_res.preprocessor.transform(validation, dtype=np.float32)
                     mlp_fold_res.model.eval()
-                    with torch.no_grad():
+                    with torch.inference_mode():
                         raw_preds = mlp_fold_res.model(torch.from_numpy(encoded_validation)).squeeze(-1).numpy()
                     if raw_preds.ndim == 0:
                         raw_preds = np.expand_dims(raw_preds, 0)

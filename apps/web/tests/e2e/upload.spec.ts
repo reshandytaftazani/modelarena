@@ -1,152 +1,34 @@
 import { test, expect } from "@playwright/test";
-import { spawn, ChildProcess, execSync } from "child_process";
 import * as fs from "fs";
 import * as path from "path";
-import * as os from "os";
-import * as net from "net";
-import { fileURLToPath } from "url";
+import {
+  ApiServerHandle,
+  cleanupTempDir,
+  generateCsv,
+  startApiServer,
+  stopProcessTree,
+} from "./helpers";
 
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = path.dirname(__filename);
-
-function getFreePort(): Promise<number> {
-  return new Promise((resolve) => {
-    const srv = net.createServer();
-    srv.listen(0, "127.0.0.1", () => {
-      const port = (srv.address() as net.AddressInfo).port;
-      srv.close(() => resolve(port));
-    });
-  });
-}
-
-function generateCsv(
-  rows: number,
-  fn: (i: number) => { [key: string]: string | number },
-): string {
-  const sample = fn(0);
-  const headers = Object.keys(sample);
-  const lines = [headers.join(",")];
-  for (let i = 0; i < rows; i++) {
-    const r = fn(i);
-    lines.push(headers.map((h) => r[h]).join(","));
-  }
-  return lines.join("\n") + "\n";
-}
-
-let apiProcess: ChildProcess | null = null;
+let server: ApiServerHandle | null = null;
 let apiPort: number = 0;
 let apiBaseUrl: string = "";
 let sessionToken: string = "";
 let tempModelArenaHome: string = "";
 
 test.beforeAll(async () => {
-  // MANDATORY: Set MODELARENA_HOME to a temporary directory under %TEMP%
-  tempModelArenaHome = fs.mkdtempSync(
-    path.join(os.tmpdir(), "modelarena-e2e-temp-"),
-  );
-  console.log("E2E MODELARENA_HOME:", tempModelArenaHome);
-  console.log(
-    "Is under os.tmpdir():",
-    tempModelArenaHome.toLowerCase().startsWith(os.tmpdir().toLowerCase()),
-  );
-
-  apiPort = await getFreePort();
-  apiBaseUrl = `http://127.0.0.1:${apiPort}`;
-
-  const repoRoot = path.resolve(__dirname, "../../../../");
-
-  apiProcess = spawn(
-    "uv",
-    [
-      "run",
-      "--locked",
-      "python",
-      "-m",
-      "apps.api.server",
-      "--port",
-      String(apiPort),
-      "--ui-origin",
-      "http://localhost:5173",
-      "--ui-origin",
-      "http://127.0.0.1:5173",
-    ],
-    {
-      cwd: repoRoot,
-      env: {
-        ...process.env,
-        MODELARENA_HOME: tempModelArenaHome,
-      },
-      stdio: ["pipe", "pipe", "pipe"],
-    },
-  );
-
-  let tokenFound = false;
-  apiProcess.stdout?.on("data", (chunk: Buffer) => {
-    const text = chunk.toString();
-    const match = text.match(/Session token:\s*([A-Za-z0-9_-]+)/);
-    if (match) {
-      sessionToken = match[1];
-      tokenFound = true;
-    }
-  });
-
-  apiProcess.stderr?.on("data", () => {
-    // stderr monitoring if needed
-  });
-
-  // Wait until session token is detected and server responds
-  const start = Date.now();
-  while (!tokenFound && Date.now() - start < 15000) {
-    await new Promise((r) => setTimeout(r, 100));
-  }
-
-  if (!sessionToken) {
-    throw new Error("Failed to capture session token from backend server.");
-  }
-
-  // Wait until API server is ready
-  let ready = false;
-  while (!ready && Date.now() - start < 20000) {
-    try {
-      const res = await fetch(`${apiBaseUrl}/health`, {
-        headers: { "X-ModelArena-Token": sessionToken },
-      });
-      if (res.status === 200) {
-        ready = true;
-        break;
-      }
-    } catch {
-      // Wait for server to come up
-    }
-    await new Promise((r) => setTimeout(r, 150));
-  }
-
-  if (!ready) {
-    throw new Error("API server did not respond within 20 seconds.");
-  }
+  test.setTimeout(60000);
+  server = await startApiServer("modelarena-e2e-upload-");
+  apiPort = server.port;
+  apiBaseUrl = server.baseUrl;
+  sessionToken = server.token;
+  tempModelArenaHome = server.homeDir;
 });
 
 test.afterAll(async () => {
-  // Teardown: ensure the entire process tree is terminated
-  if (apiProcess && apiProcess.pid) {
-    try {
-      if (process.platform === "win32") {
-        execSync(`taskkill /pid ${apiProcess.pid} /T /F`);
-      } else {
-        apiProcess.kill("SIGKILL");
-      }
-    } catch {
-      // Process already terminated
-    }
-  }
-
-  // Remove temporary folder
-  if (tempModelArenaHome && fs.existsSync(tempModelArenaHome)) {
-    try {
-      fs.rmSync(tempModelArenaHome, { recursive: true, force: true });
-    } catch {
-      // Ignore cleanup error if locked
-    }
+  if (server) {
+    stopProcessTree(server.process);
+    cleanupTempDir(server.homeDir);
+    server = null;
   }
 });
 

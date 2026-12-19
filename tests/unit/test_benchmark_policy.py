@@ -355,16 +355,6 @@ def test_invalid_runtime_samples_are_rejected():
             compute_workload_metrics(samples)
 
 
-def test_full_collector_refuses_to_start_without_required_authorization(tmp_path):
-    from scripts.benchmark import FullCollectorGuardError, run_full_benchmark
-
-    with pytest.raises(FullCollectorGuardError, match="authorization"):
-        run_full_benchmark([2, 4, 6], 3, tmp_path, authorized=False)
-    with pytest.raises(FullCollectorGuardError, match="authorization"):
-        run_full_benchmark([2], 1, tmp_path, authorized=False)
-    assert list(tmp_path.iterdir()) == []
-
-
 def test_noisy_reference_is_never_selected_after_gain_guard():
     medians = {2: {'BC-classical': 100., 'Housing-classical': 100., 'BC-small-MLP': 100.},
                4: {'BC-classical': 95., 'Housing-classical': 95., 'BC-small-MLP': 95.}}

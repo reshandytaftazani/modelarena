@@ -142,34 +142,8 @@ def child_main(
     fold_channel=None,
     finalization_input=None,
     evaluation_channel=None,
-    admission_channel=None,
-    work_body=None,
-    input_channel=None,
-    metadata_identity=None,
 ) -> None:
     """Run one workload and report a bounded result. Never returns data rows."""
-    permit = None
-    if admission_channel is not None or work_body is not None:
-        from apps.api.workers.admission_context import child_permit
-        permit = child_permit(admission_channel, attempt_id)
-    if input_channel is not None:
-        try:
-            if permit is None or not input_channel.poll(10):
-                raise RuntimeError("Admitted private input is unavailable")
-            apply_thread_environment(limits["compute_threads"])
-            # Trusted parent memory only, over the explicit private handle. A
-            # plan may import numerical modules while unpickling, so this MUST
-            # follow the durable GO. No model file or external pickle is loaded.
-            prepared = input_channel.recv()
-            if type(prepared) is not dict or set(prepared) - {"classical_input", "finalization_input"}:
-                raise RuntimeError("Invalid private execution input")
-            classical_input = prepared.get("classical_input")
-            finalization_input = prepared.get("finalization_input")
-        finally:
-            input_channel.close()
-    if work_body is not None:
-        work_body()
-        return
     del job_id, attempt_id  # Identifiers are for supervisor logs only.
     if start_event is not None and not start_event.wait(10):
         return  # Parent died before durably registering our identity; never fit.
@@ -236,8 +210,6 @@ def child_main(
             elif workload == "finalization":
                 if evaluation_channel is None or finalization_input is None:
                     raise RuntimeError("Finalization channel and input are required")
-                import torch
-                torch.set_num_interop_threads(1)
                 from dataclasses import asdict
                 from time import perf_counter
                 from apps.api.database.repository import JobRepository, _now
@@ -245,6 +217,9 @@ def child_main(
                 from ml.training.refit import refit_selected
 
                 context, plan, candidate_result, fin, db_path = finalization_input
+                if plan.selection.family == "mlp":
+                    import torch
+                    torch.set_num_interop_threads(1)
                 cancel_check = cancel_event.is_set if cancel_event is not None else (lambda: False)
                 _emit(queue, PROGRESS, stage="refitting")
                 if checked.get("crash_before_evaluation"):
@@ -265,11 +240,7 @@ def child_main(
                     os._exit(int(checked["crash_after_evaluation_start"]))
                 if checked.get("raise_after_evaluation_start"):
                     raise RuntimeError(str(checked["raise_after_evaluation_start"]))
-                if permit is not None:
-                    from apps.api.workers.admission_context import ChildMetadata
-                    child_repo = ChildMetadata(db_path, permit, evaluation_channel, metadata_identity)
-                else:
-                    child_repo = JobRepository(db_path)
+                child_repo = JobRepository(db_path)
                 holdout_view = read_holdout(child_repo, capability)
                 if cancel_event is not None and cancel_event.is_set():
                     return

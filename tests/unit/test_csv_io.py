@@ -120,3 +120,22 @@ def test_delimiter_flood_is_rejected_before_large_cell_list_allocation(tmp_path)
     finally:
         tracemalloc.stop()
     assert peak < 6_000_000
+
+
+def test_validate_csv_unquoted_fast_path_matches_quoted_parsing(tmp_path):
+    unquoted = tmp_path / "unquoted.csv"
+    quoted = tmp_path / "quoted.csv"
+    unquoted.write_bytes("col_a,col_b,label\n1.5,café,yes\n,plain,no\n42,alpha,yes\n".encode("utf-8"))
+    quoted.write_bytes('"col_a","col_b","label"\n"1.5","café","yes"\n"","plain","no"\n"42","alpha","yes"\n'.encode("utf-8"))
+
+    res_u = validate_csv(unquoted, ResourceLimits())
+    res_q = validate_csv(quoted, ResourceLimits())
+    assert res_u.columns == res_q.columns
+    assert res_u.rows == res_q.rows
+    assert res_u.row_count == res_q.row_count
+    assert res_u.canonical_sha256 == res_q.canonical_sha256
+
+    bad = tmp_path / "bad_ctrl.csv"
+    bad.write_bytes(b"col_a,label\n1\x07,yes\n")
+    with pytest.raises(CsvValidationError):
+        validate_csv(bad, ResourceLimits())

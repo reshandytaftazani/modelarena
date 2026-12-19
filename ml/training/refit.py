@@ -20,18 +20,27 @@ from typing import Callable
 from uuid import uuid4
 
 import numpy as np
-import torch
 from threadpoolctl import threadpool_limits
 
 from ml.contracts import (CandidateResult, EpochLoss, FoldResult, FrozenSelection,
                           MetricBundle, MetricSummary, MetricValue, ResourceLimits,
                           RunConfig, TaskType, TrainingContext)
 from ml.models.classical import make_classical, model_families
-from ml.models.mlp import create_dataloader, make_mlp
 from ml.preprocessing.factory import FoldPreprocessor
 from ml.tracking.manifest import canonical_bytes, digest_bytes, execution_provenance, file_digest
 from ml.training.cv import compare_candidates
-from ml.training.mlp_loop import RunControl, train_mlp
+
+
+def create_dataloader(*args, **kwargs):
+    """Lazy wrapper keeping PyTorch unimported for classical refits."""
+    from ml.models.mlp import create_dataloader as _create_dataloader
+    return _create_dataloader(*args, **kwargs)
+
+
+def train_mlp(*args, **kwargs):
+    """Lazy wrapper keeping PyTorch unimported for classical refits."""
+    from ml.training.mlp_loop import train_mlp as _train_mlp
+    return _train_mlp(*args, **kwargs)
 
 _HANDLE_KEY = secrets.token_bytes(32)
 
@@ -182,19 +191,37 @@ def freeze_refit(context: TrainingContext, selection: FrozenSelection, candidate
 
 
 def refit_selected(context: TrainingContext, plan: RefitPlan, candidate: CandidateResult, *,
-                   control: RunControl | Callable[[], bool] | None = None) -> TrustedModel:
+                   control=None) -> TrustedModel:
     """Fit fresh objects on exactly the frozen training rows, never validation/holdout."""
     if not isinstance(plan, RefitPlan) or freeze_refit(context, plan.selection, candidate) != plan:
         raise ValueError("Refit evidence or frozen plan changed")
     run = candidate.run_config
-    check = control if isinstance(control, RunControl) else RunControl(cancelled=control or (lambda: False))
-    check.check_cancelled()
+    if plan.epoch_budget is not None:
+        from ml.models.mlp import make_mlp
+        from ml.training.mlp_loop import RunControl
+        check = control if isinstance(control, RunControl) else RunControl(cancelled=control or (lambda: False))
+        check_cancelled = check.check_cancelled
+    else:
+        check = None
+        if control is None:
+            check_cancelled = lambda: None
+        elif hasattr(control, "check_cancelled"):
+            check_cancelled = control.check_cancelled
+        else:
+            def check_cancelled() -> None:
+                if control():
+                    from ml.training.mlp_loop import TrainingCancelled
+                    raise TrainingCancelled("Refit cancelled")
+    check_cancelled()
     started = perf_counter()
     preprocessor = FoldPreprocessor(run.limits)
-    with threadpool_limits(limits=run.limits.compute_threads, user_api="blas"), \
-            threadpool_limits(limits=1, user_api="openmp"):
+    is_hgb = candidate.family == "hist_gradient_boosting"
+    blas_threads = 1 if is_hgb else run.limits.compute_threads
+    omp_threads = run.limits.compute_threads if is_hgb else 1
+    with threadpool_limits(limits=blas_threads, user_api="blas"), \
+            threadpool_limits(limits=omp_threads, user_api="openmp"):
         encoded = preprocessor.fit_transform(context.training, dtype=np.float32 if plan.epoch_budget else np.float64)
-        check.check_cancelled()
+        check_cancelled()
         if plan.epoch_budget is None:
             model = make_classical(candidate.task, candidate.family, candidate.model_seed)
             model.fit(encoded, np.asarray(context.training.targets))
@@ -210,7 +237,7 @@ def refit_selected(context: TrainingContext, plan: RefitPlan, candidate: Candida
             if result.epochs_trained != plan.epoch_budget or len(result.history) != plan.epoch_budget:
                 raise ValueError("Final training did not complete the frozen epoch budget")
             history = result.history
-        check.check_cancelled()
+        check_cancelled()
     rows = digest_bytes(canonical_bytes(context.training.row_ids))
     fit_seconds = perf_counter() - started
     return TrustedModel(model, preprocessor, plan, rows, history, fit_seconds,
@@ -269,6 +296,7 @@ def save_internal_artifact(private_root: Path, model: TrustedModel) -> InternalA
     _write_pickle(staging / "preprocessor.pkl", model.preprocessor)
     files = {"preprocessor.pkl": _artifact_digest(staging / "preprocessor.pkl")}
     if model.plan.selection.family == "mlp":
+        import torch
         parameters = {"input_features": model.model.net[0].in_features, "hidden_dims": [64, 32],
                       "batch_size": 32, "optimizer": "Adam", "learning_rate": 0.001,
                       "loss": "BCEWithLogitsLoss" if model.plan.selection.task.value == "binary_classification" else "MSELoss"}

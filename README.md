@@ -10,7 +10,7 @@
 
 ModelArena is a local-first, CPU-only machine learning experimentation and evaluation platform for tabular binary classification and regression. It combines scikit-learn baselines and a PyTorch CPU MLP with strict leakage-safe cross-validation, a durable one-time holdout lock, local MLflow tracking, standalone offline HTML/JSON/SVG reports, and a React dashboard — with zero GPU, cloud, or paid LLM dependencies.
 
-> **Release status (`v0.1.0` — Gate G4 PASS, 2026-12-19):** All 13 P0 requirements are implemented and verified on Windows CPU (`774` backend `pytest` tests + `56` Playwright E2E tests passed with `0` skips, clean frontend production build, verified `breast-cancer` and `california-housing` end-to-end demos, 27-trial CPU benchmark, and 5-minute 3-terminal live check). See [docs/VALIDATION.md](docs/VALIDATION.md) for raw measured evidence.
+> **Release status (`v0.1.0` — Gate G4 PASS, 2026-12-19):** All 13 P0 requirements are implemented, optimized, and verified on Windows CPU (`711` backend `pytest` tests + `49` Playwright E2E tests passed with `0` skips, code-split frontend production build, verified `breast-cancer` (`28.5s`) and `california-housing` (`1m50s`) end-to-end demos, 27-trial CPU benchmark, and 5-minute 3-terminal live check). See [docs/VALIDATION.md](docs/VALIDATION.md) for raw measured evidence.
 
 ## Table of contents
 
@@ -24,7 +24,7 @@ ModelArena is a local-first, CPU-only machine learning experimentation and evalu
 - [Running tests](#running-tests)
 - [Resource policy & limitations](#resource-policy--limitations)
 - [Documentation](#documentation)
-- [Contributing & license](#contributing--license)
+- [Contributing, roadmap & license](#contributing-roadmap--license)
 
 ## Why ModelArena
 
@@ -121,11 +121,11 @@ Measured on reference hardware (AMD Ryzen 5 5500U 6C/12T, 15.33 GiB RAM, Windows
 
 | Check | Result | Key Metrics |
 |---|---|---|
-| Breast Cancer demo (`569 × 31`, `f1`) | **Passed** (`40.3s`) | CV winner `logistic` `0.9808` vs Dummy `0.7703`; Holdout `F1 = 0.9861`, `ROC-AUC = 0.9954` |
-| California Housing demo (`20,640 × 9`, `rmse`) | **Passed** (`3m26s`) | CV winner `hist_gradient_boosting` `0.4701` vs Dummy `1.1564` (`mlp = 0.5310`); Holdout `RMSE = 0.4620`, `R² = 0.8371` |
+| Breast Cancer demo (`569 × 31`, `f1`) | **Passed** (`28.5s`) | CV winner `logistic` `0.9808` vs Dummy `0.7703`; Holdout `F1 = 0.9861`, `ROC-AUC = 0.9954` |
+| California Housing demo (`20,640 × 9`, `rmse`) | **Passed** (`1m50s`) | CV winner `hist_gradient_boosting` `0.4701` vs Dummy `1.1564` (`mlp = 0.5310`); Holdout `RMSE = 0.4620`, `R² = 0.8371` |
 | 27-trial CPU benchmark (`T=2/4/6`) | **Completed** (`25m55s`) | `work_equivalence = true`, peak RSS `396.65 MiB`, min avail RAM `7.70 GiB`, max API p95 `51.79 ms` |
 | 5-min 3-terminal live check | **Passed** (`301.0s`) | `444` probes / `0` failed; API p95 `16.92 ms`, UI p95 `3.93 ms`, min avail RAM `7.73 GiB`, worker tree RSS `785.55 MiB` |
-| Full automated test suite | **830 passed, 0 skipped** | `774` backend `pytest` (`16m57s`) + `56` Playwright E2E (`4m26s`) + frontend build (`6.14s`) |
+| Full automated test suite | **760 passed, 0 skipped** | `711` backend `pytest` (`9m32s`) + `49` Playwright E2E (`3.2m`) + frontend build (`84.58 kB` initial JS) |
 
 ## Educational evaluation protocol
 
@@ -172,7 +172,9 @@ npm --prefix apps/web run test:e2e
 | [SECURITY.md](SECURITY.md) | Threat model, security boundaries, and vulnerability reporting |
 | [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md) | Community participation guidelines |
 
-## Contributing & license
+## Contributing, roadmap & license
+
+ModelArena is designed to grow cleanly beyond `v0.1.0` (nested tuning, validation-only permutation importance, trusted local model export/import, new tabular model families, and optional local-only explanations). See the post-G4 extensibility roadmap in [docs/IMPLEMENTATION_PLAN.md](docs/IMPLEMENTATION_PLAN.md) and module extension points in [CONTRIBUTING.md](CONTRIBUTING.md).
 
 Contributions that preserve ModelArena's leakage-safety and local-first guarantees are welcome — see [CONTRIBUTING.md](CONTRIBUTING.md) and [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md).
 

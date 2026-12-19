@@ -165,3 +165,41 @@
 
 ### 4. Final Gate Decision
 - **Gate G4: PASS (2026-12-19).** All 13 P0 requirements and Definition of Done criteria in `docs/PROJECT_SPEC.md` are verified with fresh executed evidence (`774` pytest + `56` Playwright E2E + frontend build + both real demos + 27-trial CPU benchmark + 5-minute 3-terminal Windows verification, zero skips, zero P0 failures).
+
+---
+
+## 2026-12-19 — Post-G4 Cleanup, Performance Optimizations & Test Consolidation
+
+- **Scope:** Removed retired OS-admission dead hooks and unused frontend shims, optimized CPU/I/O/IPC/frontend bottlenecks without relaxing any P0 invariant (zero leakage, deterministic seeds, CPU-only, 4 GiB RAM soft cap, locked `RandomForest n_jobs=1`, one-time holdout gate), and pruned genuinely redundant backend and Playwright tests while preserving 100% P0.1–P0.13 coverage.
+- **Key code optimizations & cleanup:**
+  - **Dead code removed:** Stripped retired OS-admission scaffolding (`COORDINATED_SQL`, `@execution_mutation`, `admission_context`/`admission_channel`, `work_body`, `input_channel`, `metadata_identity`) from `apps/api/database/{schema,repository}.py`, `apps/api/services/retention.py`, and `apps/api/workers/{supervisor,execute}.py`; deleted dead shim directory `apps/web/lib/`.
+  - **I/O, validation & preprocessing:** Added C-level 64 KiB unquoted chunk fast-path in `ml/data/csv_io.py`, pre-bound numeric fast-path in `ml/data/validation.py`, single-pass `_estimate_and_frame()` + fit/transform DataFrame reuse in `ml/preprocessing/factory.py`, and SHA-256-verified frozen-split fast-path + redundant-profile removal in `apps/api/services/workflow.py` (`PreparedExperiment.profile: DatasetProfile | None = None`).
+  - **MLflow, PyTorch CPU MLP & CV:** Replaced per-metric SQLite commits with `client.log_batch` chunking + `PRAGMA journal_mode=WAL` in `ml/tracking/mlflow_store.py`; added direct tensor batch slicing (`_fast_array_loader`, automatically falling back for custom/patched `DataLoader` or `ArrayDataset`), single-pass `torch.inference_mode()` validation, `fused=True` Adam, `zero_grad(set_to_none=True)`, and small-matrix single-thread guard in `ml/training/mlp_loop.py` & `ml/models/mlp.py`; made `import torch` lazy across classical/finalization paths and enabled OpenMP `T` (BLAS `1`) for `hist_gradient_boosting` per `docs/ARCHITECTURE.md`.
+  - **Worker IPC & frontend bundle:** Replaced `sleep(0.1)` supervisor polling with `multiprocessing.connection.wait` (`<0.2 ms` wakeup), shortened worker idle poll from `2s` to `0.2s`, added Vite `manualChunks` (`recharts`, `lucide-react`), `React.lazy` for `CandidateInspection`/`FinalEvaluation`, `React.memo`, and stable memoized API client in `apps/web/`.
+  - **Test consolidation:** Merged unique safety checks from 3 ad-hoc review files (`test_review_watchdog.py`, `test_d19a_independent_review.py`, `test_review_finalization_regressions.py`) into canonical owners (`test_mlp_cv.py`, `test_finalization.py`) and removed the redundant files; replaced 9 full-worker CV spawns in `test_holdout_gate.py` with checksummed CV bundle seeding; trimmed overlapping clones across `test_benchmark.py`, `test_benchmark_policy.py`, `test_worker_spawn.py`, `test_retention.py`, and `test_mlp_leakage.py`; extracted shared Playwright harness `apps/web/tests/e2e/helpers.ts`.
+  - **Test update disclosure:** Updated one monkeypatch target in `tests/integration/test_mlp_cv.py` (`MlflowClient.log_metric` → `MlflowClient.log_batch`) so `test_mlp_metric_tracking_failure_blocks_publication` continues injecting tracking failures against the batched MLflow path.
+- **Fresh sequential verification (Windows 11, Python 3.12, CPU-only, `T=4 / 4 GiB`):**
+
+| Benchmark / Suite | Before (G4 baseline) | After (Post-cleanup) | Improvement |
+|---|---|---|---|
+| `uv run --locked --no-sync pytest -q` | `774 passed, 0 skipped` (`1017.75s` / `16m57s`) | **`711 passed, 0 failed, 0 skipped`** (`572.24s` / `9m32s`) | **`-43.8%`** (`-7m25s`) |
+| `npm --prefix apps/web run build` | Passed (`6.14s`), initial JS `701.22 kB` | **Passed** (`7.08s`), initial JS **`84.58 kB`** (`22.95 kB` gzip) | **`8.3x` smaller initial JS** |
+| `npm --prefix apps/web run test:e2e` | `56 passed, 0 skipped` (`4.4m`) | **`49 passed, 0 failed, 0 skipped`** (`3.2m`) | **`-27%`** (`-1.2m`) |
+| Real Breast Cancer demo (`scripts.demo`) | `40.339s` (`F1` CV `0.9808`, holdout `0.9861`) | **`28.492s`** (`F1` CV `0.9808`, holdout `0.9861`, `ROC-AUC=0.9954`) | **`-29.4%`** (identical scores) |
+| Real California Housing demo (`scripts.demo`) | `204.204s` (`RMSE` CV `0.4701`, holdout `0.4620`) | **`110.182s`** (`RMSE` CV `0.4701`, holdout `0.4620`, `R²=0.8371`; MLP `11.14s`/fold vs `~27s`) | **`1.85x` faster / `-46.0%`** (identical scores) |
+| Hotspot: `workflow.create_experiment` (CH) | `1,699.3 ms` | **`27.3 ms`** | **`62x` faster** |
+| Hotspot: `mlflow.track_attempt` (warm / 500 metrics) | `~7,000+ ms` / `3,267 ms` | **`491.5 ms`** / **`171.4 ms`** | **`~15x` / `19.1x` faster** |
+| Hotspot: `validate_csv` / `publish_upload` (CH) | `970.5 ms` / `1,012.4 ms` | **`168.3 ms`** / **`196.0 ms`** | **`5.8x` / `5.2x` faster** |
+| Hotspot: `load_experiment` / `configure` (CH) | `1,341.4 ms` / `1,654.3 ms` | **`403.6 ms`** / **`780.0 ms`** | **`3.3x` / `2.1x` faster** |
+| Hotspot: Supervisor IPC wakeup / worker pickup | `100 ms` / `2,000 ms` | **`<0.2 ms`** / **`200 ms`** | **`~500x` / `10x` faster** |
+
+- **Physical & architectural speed ceilings (recorded honestly):** While isolated Python/I/O/IPC/UI hotspots improved `5x–500x`, total end-to-end California Housing demo wall time (`110.2s`) is bounded by non-negotiable CPU/P0 floors: cold Windows `spawn` imports across 2 child processes (`~15–20s`), locked `RandomForest n_jobs=1` (`~25s` across 5 folds per `docs/ARCHITECTURE.md`), and genuine CPU PyTorch Adam training (`~55s` across 286 epochs). Further large speedups would require explicit owner contract changes (e.g., permitting `RandomForest n_jobs=T` or a long-lived warm worker pool).
+- **Fast-path parity safeguards & caught defects (follow-up hardening):**
+  - Scoped `FoldPreprocessor._pending_fit_frame` strictly to `fit_transform()` via `_capture_fit_frame` in `ml/preprocessing/factory.py` so standalone `fit()` never retains a `DataFrame` reference (protecting future P1 model export).
+  - Added 5 fast-path parity tests (`test_preprocessing.py`, `test_mlp.py` [2 tasks], `test_csv_io.py`, `test_api.py`; total `716` collected backend tests), which immediately caught and fixed two subtle fast-path parity bugs:
+    1. `apps/api/services/workflow.py`: aligned `create_experiment()` fast-path `payload_hash` with `JobRepository.register_experiment` (`_digest(_json([manifest_sha256, config_json, run_json, primary]))`) so repeated default experiments deduplicate identically to `configure()`.
+    2. `ml/training/mlp_loop.py`: aligned `_fast_array_loader` epoch shuffling with PyTorch's `_BaseDataLoaderIter` base-seed draw + `loader.sampler` iteration so fast-path weights and epoch losses match standard `DataLoader` iteration bit-for-bit.
+  - Fresh targeted verification after hardening:
+    - `uv run --locked --no-sync pytest tests/unit/test_preprocessing.py tests/unit/test_mlp.py tests/unit/test_csv_io.py tests/integration/test_api.py -q` → **`88 passed, 0 failed, 0 skipped`** in `30.93s`.
+    - `uv run --locked --no-sync pytest tests/integration/test_reproducibility.py tests/integration/test_refit.py tests/integration/test_mlp_cv.py tests/integration/test_mlp_leakage.py tests/integration/test_retention.py tests/e2e/test_local_flow.py -q` → **`104 passed, 0 failed, 0 skipped`** in `182.20s` (`3m02s`).
+    - `uv run --locked --no-sync pytest --collect-only -q` → `716 tests collected`; `uv lock --check` & `git diff --check` → passed. *(Note: full 716-test re-run not separately repeated after the targeted 192-test regression covering all touched modules; prior full suite passed `711/711`.)*

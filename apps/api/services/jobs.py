@@ -15,7 +15,7 @@ from ml.models.classical import make_classical
 class PreparedExperiment:
     experiment_id: str
     context: TrainingContext
-    profile: DatasetProfile
+    profile: DatasetProfile | None = None
 
 
 def prepare_experiment(repository: JobRepository, data: ValidatedDataset,

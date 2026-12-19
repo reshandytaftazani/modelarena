@@ -140,12 +140,12 @@ def test_scoring_failure_retains_completed_fit_curve_but_cannot_rank(tmp_path, m
 def test_mlp_metric_tracking_failure_blocks_publication(tmp_path, monkeypatch):
     run = RunConfig(limits=ResourceLimits(compute_threads=2, max_epochs=2))
     repo, prepared, _, job = prepared_fixture(tmp_path, TaskType.REGRESSION, run)
-    original = MlflowClient.log_metric
-    def fail_curve(self, run_id, key, value, *args, **kwargs):
-        if key == "train_loss":
+    original = MlflowClient.log_batch
+    def fail_curve(self, run_id, metrics=(), params=(), tags=(), *args, **kwargs):
+        if any(getattr(m, "key", None) == "train_loss" for m in metrics):
             raise OSError("simulated tracking failure")
-        return original(self, run_id, key, value, *args, **kwargs)
-    monkeypatch.setattr(MlflowClient, "log_metric", fail_curve)
+        return original(self, run_id, metrics=metrics, params=params, tags=tags, *args, **kwargs)
+    monkeypatch.setattr(MlflowClient, "log_batch", fail_curve)
     worker = WorkerSupervisor(repo, workload="classical", classical_input=(prepared, run), limits=run.limits,
                               heartbeat_seconds=0.2, sample_seconds=0.1, poll_seconds=0.05)
     assert worker.run_once().state == "failed"
@@ -683,3 +683,75 @@ def test_mlp_fold_deadline_versus_cancellation_race(tmp_path, monkeypatch):
     # Verify slot is recovered
     recovered = repo.claim_next(WorkerIdentity("supervisor-cancel-recovery", repo.lease_generation()))
     assert repo.get_job(job.job_id).state == "cancelled"
+
+
+# --- Watchdog control-channel safety regressions (merged from test_review_watchdog) ---
+
+
+class _LiveProcessDouble:
+    exitcode = None
+
+    def join(self, timeout=None):
+        pass
+
+
+@pytest.fixture
+def _watchdog_setup(tmp_path):
+    import multiprocessing
+    from threading import Event
+    run = RunConfig(limits=ResourceLimits(mlp_fold_seconds=1, cv_job_seconds=4))
+    repo, prepared, _, _ = prepared_fixture(tmp_path, TaskType.REGRESSION, run)
+    worker = WorkerSupervisor(repo, workload="classical", classical_input=(prepared, run),
+                              limits=run.limits, poll_seconds=0.02, heartbeat_seconds=0.2)
+    job = repo.claim_next(worker.owner)
+    worker._cancel_event = Event()
+    parent, child = multiprocessing.get_context("spawn").Pipe()
+    worker._fold_pipe = parent
+    yield worker, job, parent, child
+    parent.close()
+    child.close()
+
+
+def test_watchdog_start_and_finish_queued_together_cannot_forge_ack(_watchdog_setup):
+    from queue import Queue
+    worker, job, _, child = _watchdog_setup
+    child.send((0, False, None))
+    child.send((0, True, None))
+    outcome = worker._monitor(_LiveProcessDouble(), Queue(), job, None)
+    assert (outcome.state, outcome.code) == ("failed", "timeout")
+
+
+@pytest.mark.parametrize("send_finish", [False, True])
+def test_watchdog_lost_or_delayed_finish_times_out(_watchdog_setup, send_finish):
+    from concurrent.futures import ThreadPoolExecutor
+    from queue import Queue
+    worker, job, _, child = _watchdog_setup
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        future = pool.submit(worker._monitor, _LiveProcessDouble(), Queue(), job, None)
+        child.send((0, False, None))
+        _, _, proof = child.recv()
+        sleep(1.1)
+        if send_finish:
+            child.send((0, True, proof))
+        outcome = future.result(timeout=3)
+    assert (outcome.state, outcome.code) == ("failed", "timeout")
+    assert worker.last_result is None
+
+
+def test_watchdog_missing_start_cannot_publish_result(_watchdog_setup):
+    from queue import Queue
+    worker, job, _, _ = _watchdog_setup
+    messages = Queue()
+    messages.put({"kind": "result", "payload": {"candidates": []}})
+    outcome = worker._monitor(_LiveProcessDouble(), messages, job, None)
+    assert (outcome.state, outcome.code) == ("failed", "timeout")
+    assert worker.last_result is None
+
+
+def test_watchdog_channel_close_after_cancel_is_not_a_timeout(_watchdog_setup):
+    from queue import Queue
+    worker, job, _, child = _watchdog_setup
+    worker.repository.request_cancel(job.job_id)
+    child.close()
+    outcome = worker._monitor(_LiveProcessDouble(), Queue(), job, None)
+    assert (outcome.state, outcome.code) == ("cancelled", "cancelled")

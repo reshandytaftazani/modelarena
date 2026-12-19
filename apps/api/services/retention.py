@@ -28,8 +28,6 @@ def _deletion_transaction(repository: JobRepository):
         repository._begin(db)
         try:
             yield db
-            if repository.coordinated and repository.execution_context is not None:
-                repository.execution_context.stamp_transaction(db)
             db.commit()
         except BaseException:
             db.rollback()

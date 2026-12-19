@@ -3,12 +3,14 @@
 from dataclasses import dataclass, field
 from copy import deepcopy
 import hashlib
+import math
 from time import perf_counter
 from typing import Callable
 import numpy as np
 import torch
 import torch.nn as nn
-from torch.utils.data import DataLoader
+from torch.utils.data import DataLoader, RandomSampler, SequentialSampler
+from torch.utils.data._utils.collate import default_collate
 from threadpoolctl import threadpool_limits
 
 from ml.contracts import (
@@ -21,6 +23,7 @@ from ml.contracts import (
     TrainingView,
 )
 from ml.models.mlp import (
+    ArrayDataset,
     MLP,
     create_dataloader,
     create_optimizer,
@@ -28,6 +31,8 @@ from ml.models.mlp import (
     make_mlp,
 )
 from ml.preprocessing.factory import FoldPreprocessor
+
+_ORIGINAL_ARRAY_GETITEM = ArrayDataset.__getitem__
 
 
 class NonFiniteLossError(ValueError):
@@ -69,6 +74,33 @@ class MLPTrainingResult:
 def _detach_state_dict(model: nn.Module) -> dict[str, torch.Tensor]:
     """Return a detached CPU copy of the model state dict."""
     return {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
+
+
+def _fast_array_loader(
+    loader: DataLoader,
+) -> tuple[torch.Tensor, torch.Tensor, int, bool, object, torch.Generator | None] | None:
+    """Detect standard ArrayDataset DataLoader eligible for direct tensor batch slicing."""
+    if (
+        isinstance(loader, DataLoader)
+        and type(loader.dataset) is ArrayDataset
+        and ArrayDataset.__getitem__ is _ORIGINAL_ARRAY_GETITEM
+        and loader.collate_fn is default_collate
+        and loader.batch_size is not None
+        and not loader.drop_last
+        and type(loader.sampler) in (RandomSampler, SequentialSampler)
+    ):
+        is_random = type(loader.sampler) is RandomSampler
+        if is_random and getattr(loader.sampler, "replacement", False):
+            return None
+        return (
+            loader.dataset.features,
+            loader.dataset.targets,
+            int(loader.batch_size),
+            is_random,
+            loader.sampler,
+            loader.generator,
+        )
+    return None
 
 
 def train_mlp(
@@ -115,9 +147,25 @@ def train_mlp(
     if optimizer is None:
         optimizer = create_optimizer(model)
 
+    train_fast = _fast_array_loader(train_loader)
+    val_fast = _fast_array_loader(val_loader) if val_loader is not None else None
+    val_single_pass = (
+        val_fast is not None
+        and not val_fast[3]
+        and type(loss_fn) in (nn.BCEWithLogitsLoss, nn.MSELoss)
+        and getattr(loss_fn, "reduction", None) == "mean"
+    )
+
     orig_threads = torch.get_num_threads()
     if compute_threads is not None:
-        torch.set_num_threads(compute_threads)
+        # Small 32-row MLP layers lose throughput to OpenMP thread-barrier sync
+        # above 1 thread; cap effective threads within the compute_threads ceiling.
+        effective_threads = (
+            1
+            if train_fast is not None and train_fast[2] * train_fast[0].shape[1] <= 4096
+            else compute_threads
+        )
+        torch.set_num_threads(effective_threads)
 
     best_epoch = 1
     best_loss = float("inf")
@@ -126,36 +174,79 @@ def train_mlp(
     history: list[EpochLoss] = []
     stop_reason = "max_epochs"
     epochs_trained = 0
+    isfinite = math.isfinite
+    check_cancelled = control.check_cancelled
+    on_batch_end = control.on_batch_end
+    on_epoch_end = control.on_epoch_end
 
     try:
         for epoch in range(1, max_epochs + 1):
-            control.check_cancelled()
+            check_cancelled()
 
             # --- Training phase ---
             model.train()
             total_train_loss = 0.0
             total_train_samples = 0
 
-            for batch_idx, (batch_x, batch_y) in enumerate(train_loader):
-                control.check_cancelled()
-                optimizer.zero_grad()
-                preds = model(batch_x)
-                loss = loss_fn(preds, batch_y)
+            if train_fast is not None:
+                t_feats, t_targs, bs, is_random, sampler, loader_gen = train_fast
+                n_train = t_feats.shape[0]
+                if is_random:
+                    # Match _BaseDataLoaderIter.__init__ base-seed draw and iterate
+                    # the DataLoader's actual sampler for exact shuffle parity.
+                    torch.empty((), dtype=torch.int64).random_(generator=loader_gen)
+                    perm = torch.tensor(list(sampler), dtype=torch.long)  # type: ignore[arg-type]
+                    x_ep = t_feats.index_select(0, perm)
+                    y_ep = t_targs.index_select(0, perm)
+                else:
+                    x_ep = t_feats
+                    y_ep = t_targs
+                for batch_idx, start in enumerate(range(0, n_train, bs)):
+                    check_cancelled()
+                    end = start + bs
+                    if end > n_train:
+                        end = n_train
+                    batch_x = x_ep[start:end]
+                    batch_y = y_ep[start:end]
+                    optimizer.zero_grad(set_to_none=True)
+                    preds = model(batch_x)
+                    loss = loss_fn(preds, batch_y)
 
-                loss_val = float(loss.item())
-                if not np.isfinite(loss_val) or torch.isnan(loss) or torch.isinf(loss):
-                    raise NonFiniteLossError(f"Non-finite train loss encountered at epoch {epoch}, batch {batch_idx}: {loss_val}")
+                    loss_val = float(loss.item())
+                    if not isfinite(loss_val):
+                        raise NonFiniteLossError(f"Non-finite train loss encountered at epoch {epoch}, batch {batch_idx}: {loss_val}")
 
-                if loss.requires_grad:
-                    loss.backward()
-                    optimizer.step()
+                    if loss.requires_grad:
+                        loss.backward()
+                        optimizer.step()
 
-                batch_size = len(batch_x)
-                total_train_loss += loss_val * batch_size
-                total_train_samples += batch_size
+                    batch_size = end - start
+                    total_train_loss += loss_val * batch_size
+                    total_train_samples += batch_size
 
-                if control.on_batch_end is not None:
-                    control.on_batch_end(epoch, batch_idx)
+                    if on_batch_end is not None:
+                        on_batch_end(epoch, batch_idx)
+            else:
+                for batch_idx, (batch_x, batch_y) in enumerate(train_loader):
+                    check_cancelled()
+                    optimizer.zero_grad(set_to_none=True)
+                    preds = model(batch_x)
+                    loss = loss_fn(preds, batch_y)
+
+                    loss_val = float(loss.item())
+                    if not isfinite(loss_val):
+                        raise NonFiniteLossError(f"Non-finite train loss encountered at epoch {epoch}, batch {batch_idx}: {loss_val}")
+
+                    if loss.requires_grad:
+                        loss.backward()
+                        optimizer.step()
+
+                    batch_size = len(batch_x)
+                    total_train_loss += loss_val * batch_size
+                    total_train_samples += batch_size
+
+                    if on_batch_end is not None:
+                        on_batch_end(epoch, batch_idx)
 
             weighted_train_loss = total_train_loss / max(1, total_train_samples)
 
@@ -163,24 +254,46 @@ def train_mlp(
             weighted_val_loss = None
             if val_loader is not None:
                 model.eval()
-                total_val_loss = 0.0
-                total_val_samples = 0
+                if val_single_pass and val_fast is not None:
+                    v_feats, v_targs, _, _, _, _ = val_fast
+                    n_val = v_feats.shape[0]
+                    check_cancelled()
+                    with torch.inference_mode():
+                        if n_val <= 4096:
+                            preds = model(v_feats)
+                            loss_val = float(loss_fn(preds, v_targs).item())
+                            if not isfinite(loss_val):
+                                raise NonFiniteLossError(f"Non-finite val loss encountered at epoch {epoch}, batch 0: {loss_val}")
+                            weighted_val_loss = loss_val
+                        else:
+                            total_val_loss = 0.0
+                            for batch_idx, start in enumerate(range(0, n_val, 4096)):
+                                check_cancelled()
+                                end = min(start + 4096, n_val)
+                                preds = model(v_feats[start:end])
+                                loss_val = float(loss_fn(preds, v_targs[start:end]).item())
+                                if not isfinite(loss_val):
+                                    raise NonFiniteLossError(f"Non-finite val loss encountered at epoch {epoch}, batch {batch_idx}: {loss_val}")
+                                total_val_loss += loss_val * (end - start)
+                            weighted_val_loss = total_val_loss / n_val
+                else:
+                    total_val_loss = 0.0
+                    total_val_samples = 0
+                    with torch.inference_mode():
+                        for batch_idx, (val_x, val_y) in enumerate(val_loader):
+                            check_cancelled()
+                            preds = model(val_x)
+                            loss = loss_fn(preds, val_y)
 
-                with torch.no_grad():
-                    for batch_idx, (val_x, val_y) in enumerate(val_loader):
-                        control.check_cancelled()
-                        preds = model(val_x)
-                        loss = loss_fn(preds, val_y)
+                            loss_val = float(loss.item())
+                            if not isfinite(loss_val):
+                                raise NonFiniteLossError(f"Non-finite val loss encountered at epoch {epoch}, batch {batch_idx}: {loss_val}")
 
-                        loss_val = float(loss.item())
-                        if not np.isfinite(loss_val) or torch.isnan(loss) or torch.isinf(loss):
-                            raise NonFiniteLossError(f"Non-finite val loss encountered at epoch {epoch}, batch {batch_idx}: {loss_val}")
+                            batch_size = len(val_x)
+                            total_val_loss += loss_val * batch_size
+                            total_val_samples += batch_size
 
-                        batch_size = len(val_x)
-                        total_val_loss += loss_val * batch_size
-                        total_val_samples += batch_size
-
-                weighted_val_loss = total_val_loss / max(1, total_val_samples)
+                    weighted_val_loss = total_val_loss / max(1, total_val_samples)
                 comparison_loss = weighted_val_loss
             else:
                 comparison_loss = weighted_train_loss
@@ -189,8 +302,8 @@ def train_mlp(
             record = EpochLoss(epoch, weighted_train_loss, weighted_val_loss)
             history.append(record)
 
-            if control.on_epoch_end is not None:
-                control.on_epoch_end(epoch, weighted_train_loss, weighted_val_loss)
+            if on_epoch_end is not None:
+                on_epoch_end(epoch, weighted_train_loss, weighted_val_loss)
 
             # Early stopping improvement check: strictly lower by > min_delta (1e-6)
             if epoch == 1 or comparison_loss < best_loss - min_delta:
@@ -204,7 +317,7 @@ def train_mlp(
                     stop_reason = "early_stopping_patience"
                     break
 
-            control.check_cancelled()
+            check_cancelled()
     finally:
         if compute_threads is not None:
             torch.set_num_threads(orig_threads)

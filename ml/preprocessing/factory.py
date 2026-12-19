@@ -86,64 +86,117 @@ def guard_allocation(fit_rows: int, transform_rows: int, width: int,
     return projected
 
 
+def _validate_and_frame(data: TrainingView) -> pd.DataFrame:
+    """Validate cells and build a DataFrame in a single pass over columns."""
+    if not isinstance(data, TrainingView):
+        raise TypeError("Preprocessing requires an isolated TrainingView")
+    rows = data.rows
+    isfinite = math.isfinite
+    columns_dict: dict[str, object] = {}
+    for index, column in enumerate(data.config.features.columns):
+        col_vals = [row[index] for row in rows]
+        if column.dtype == FeatureType.NUMERIC:
+            for value in col_vals:
+                if value is None:
+                    continue
+                if type(value) not in (float, int) or not isfinite(value):
+                    raise ValueError("Expected finite numeric feature cells")
+            columns_dict[column.name] = np.array(col_vals, dtype=np.float64)
+        elif column.dtype == FeatureType.BOOLEAN:
+            for value in col_vals:
+                if value is not None and type(value) is not bool:
+                    raise ValueError("Expected boolean feature cells")
+            columns_dict[column.name] = pd.Series(col_vals, dtype=object)
+        else:
+            for value in col_vals:
+                if value is not None and not isinstance(value, str):
+                    raise ValueError("Expected categorical string feature cells")
+            columns_dict[column.name] = pd.Series(col_vals, dtype=object)
+    return pd.DataFrame(columns_dict, copy=False)
+
+
 def _validate_view(data: TrainingView) -> None:
     if not isinstance(data, TrainingView):
         raise TypeError("Preprocessing requires an isolated TrainingView")
+    isfinite = math.isfinite
+    rows = data.rows
     for index, column in enumerate(data.config.features.columns):
-        for row in data.rows:
-            value = row[index]
-            if value is None:
-                continue
-            if column.dtype == FeatureType.NUMERIC:
-                if type(value) not in (float, int) or not math.isfinite(value):
+        if column.dtype == FeatureType.NUMERIC:
+            for row in rows:
+                value = row[index]
+                if value is not None and (type(value) not in (float, int) or not isfinite(value)):
                     raise ValueError("Expected finite numeric feature cells")
-            elif column.dtype == FeatureType.BOOLEAN:
-                if type(value) is not bool:
+        elif column.dtype == FeatureType.BOOLEAN:
+            for row in rows:
+                value = row[index]
+                if value is not None and type(value) is not bool:
                     raise ValueError("Expected boolean feature cells")
-            elif not isinstance(value, str):
-                raise ValueError("Expected categorical string feature cells")
+        else:
+            for row in rows:
+                value = row[index]
+                if value is not None and not isinstance(value, str):
+                    raise ValueError("Expected categorical string feature cells")
+
+
+def _estimate_and_frame(data: TrainingView, limits: ResourceLimits) -> tuple[ResourceEstimate, pd.DataFrame]:
+    """Validate, estimate resource usage, and construct the DataFrame in one pass."""
+    if not isinstance(data, TrainingView):
+        raise TypeError("Preprocessing requires an isolated TrainingView")
+    rows = data.rows
+    isfinite = math.isfinite
+    max_cats = limits.max_categories
+    width = 0
+    counts: list[tuple[str, int]] = []
+    usable = False
+    columns_dict: dict[str, object] = {}
+    for index, column in enumerate(data.config.features.columns):
+        col_vals = [row[index] for row in rows]
+        if column.dtype == FeatureType.NUMERIC:
+            for value in col_vals:
+                if value is None:
+                    continue
+                if type(value) not in (float, int) or not isfinite(value):
+                    raise ValueError("Expected finite numeric feature cells")
+                usable = True
+            width += 1
+            columns_dict[column.name] = np.array(col_vals, dtype=np.float64)
+        else:
+            is_bool = column.dtype == FeatureType.BOOLEAN
+            observed: set[str] = set()
+            missing = False
+            for value in col_vals:
+                if value is None:
+                    missing = True
+                else:
+                    if is_bool:
+                        if type(value) is not bool:
+                            raise ValueError("Expected boolean feature cells")
+                    elif not isinstance(value, str):
+                        raise ValueError("Expected categorical string feature cells")
+                    usable = True
+                    observed.add("value:" + str(value))
+                    if len(observed) + int(missing) > max_cats:
+                        raise ValueError(f"Training category limit exceeded: {column.name}")
+            count = len(observed) + int(missing)
+            if count > max_cats:
+                raise ValueError(f"Training category limit exceeded: {column.name}")
+            counts.append((column.name, count))
+            width += count
+            columns_dict[column.name] = pd.Series(col_vals, dtype=object)
+    if not usable:
+        raise ValueError("No usable observed training feature")
+    projected = guard_allocation(len(rows), len(rows), width, limits)
+    return ResourceEstimate(width, tuple(counts), projected), pd.DataFrame(columns_dict, copy=False)
 
 
 def estimate_resources(data: TrainingView, limits: ResourceLimits = ResourceLimits()) -> ResourceEstimate:
     """Inspect fitting rows only; count missing as an encoded category if seen."""
-    _validate_view(data)
-    width = 0
-    counts = []
-    usable = False
-    for index, column in enumerate(data.config.features.columns):
-        observed: set[str] = set()
-        missing = False
-        for row in data.rows:
-            value = row[index]
-            if value is None:
-                missing = True
-            else:
-                usable = True
-                if column.dtype != FeatureType.NUMERIC:
-                    observed.add(str(_category_token(value)))
-                    if len(observed) + int(missing) > limits.max_categories:
-                        raise ValueError(f"Training category limit exceeded: {column.name}")
-        if column.dtype == FeatureType.NUMERIC:
-            width += 1
-        else:
-            count = len(observed) + int(missing)
-            if count > limits.max_categories:
-                raise ValueError(f"Training category limit exceeded: {column.name}")
-            counts.append((column.name, count))
-            width += count
-    if not usable:
-        raise ValueError("No usable observed training feature")
-    # Fit can allocate both a working transform and the returned fit matrix.
-    projected = guard_allocation(len(data.rows), len(data.rows), width, limits)
-    return ResourceEstimate(width, tuple(counts), projected)
+    estimate, _ = _estimate_and_frame(data, limits)
+    return estimate
 
 
 def _frame(data: TrainingView) -> pd.DataFrame:
-    return pd.DataFrame({
-        column.name: pd.Series([row[i] for row in data.rows],
-                               dtype=np.float64 if column.dtype == FeatureType.NUMERIC else object)
-        for i, column in enumerate(data.config.features.columns)
-    })
+    return _validate_and_frame(data)
 
 
 class FoldPreprocessor:
@@ -157,12 +210,15 @@ class FoldPreprocessor:
     def __init__(self, limits: ResourceLimits = ResourceLimits()) -> None:
         self.limits = limits
         self._fitted = False
+        self._capture_fit_frame = False
+        self._pending_fit_frame: tuple[TrainingView, pd.DataFrame] | None = None
 
     def fit(self, data: TrainingView) -> "FoldPreprocessor":
         self._fitted = False
-        estimate = estimate_resources(data, self.limits)
+        self._pending_fit_frame = None
+        estimate, frame = _estimate_and_frame(data, self.limits)
         transformer = make_preprocessor(data.config.features)
-        transformer.fit(_frame(data))
+        transformer.fit(frame)
         width = len(transformer.get_feature_names_out())
         guard_allocation(len(data.rows), len(data.rows), width, self.limits)
         if width != estimate.encoded_features:
@@ -174,18 +230,29 @@ class FoldPreprocessor:
         self._fit_rows = len(data.rows)
         self._width = width
         self._fitted = True
+        if self._capture_fit_frame:
+            self._pending_fit_frame = (data, frame)
         return self
 
     def transform(self, data: TrainingView, *, dtype: object = np.float64) -> NDArray:
         if not self._fitted:
             raise ValueError("Preprocessor must be fitted before transform")
-        _validate_view(data)
+        pending = self._pending_fit_frame
+        self._pending_fit_frame = None
+        if pending is not None and pending[0] is data:
+            frame = pending[1]
+        else:
+            if not isinstance(data, TrainingView):
+                raise TypeError("Preprocessing requires an isolated TrainingView")
+            if data.config != self._config:
+                raise ValueError("Transform configuration/schema differs from fit")
+            frame = _validate_and_frame(data)
         if data.config != self._config:
             raise ValueError("Transform configuration/schema differs from fit")
         if dtype not in (np.float64, np.float32):
             raise ValueError("Only float64 or float32 output supported")
         guard_allocation(self._fit_rows, len(data.rows), self._width, self.limits)
-        encoded = self.transformer_.transform(_frame(data))
+        encoded = self.transformer_.transform(frame)
         actual_rows, actual_width = encoded.shape
         guard_allocation(self._fit_rows, actual_rows, actual_width, self.limits)
         if actual_rows != len(data.rows) or actual_width != self._width:
@@ -198,4 +265,9 @@ class FoldPreprocessor:
         return result.astype(dtype, copy=False)
 
     def fit_transform(self, data: TrainingView, *, dtype: object = np.float64) -> NDArray:
-        return self.fit(data).transform(data, dtype=dtype)
+        self._capture_fit_frame = True
+        try:
+            return self.fit(data).transform(data, dtype=dtype)
+        finally:
+            self._capture_fit_frame = False
+            self._pending_fit_frame = None

@@ -34,9 +34,10 @@ def prepared_fixture(tmp_path, task, run=None):
 
 @pytest.mark.parametrize("task", list(TaskType))
 def test_spawned_worker_runs_four_families_on_frozen_training_folds(tmp_path, task):
-    repo, prepared, run, job = prepared_fixture(tmp_path, task)
+    run = RunConfig(limits=ResourceLimits(compute_threads=2, max_epochs=3))
+    repo, prepared, run, job = prepared_fixture(tmp_path, task, run)
     worker = WorkerSupervisor(repo, workload="classical", classical_input=(prepared, run),
-                              heartbeat_seconds=0.2, sample_seconds=0.1, poll_seconds=0.05)
+                              limits=run.limits, heartbeat_seconds=0.2, sample_seconds=0.1, poll_seconds=0.05)
     final = worker.run_once()
     assert final.job_id == job.job_id and final.state == "completed"
     assert worker.last_child_pid != os.getpid() and worker.last_result["pid"] == worker.last_child_pid

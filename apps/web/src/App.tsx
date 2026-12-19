@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from "react";
+import React, { Suspense, lazy, useState, useEffect, useMemo, useRef } from "react";
 import {
   Activity,
   AlertCircle,
@@ -13,9 +13,18 @@ import {
   Table,
 } from "lucide-react";
 import { createApiClient, ApiError } from "./lib/api";
-import { CandidateInspection } from "./features/inspection/CandidateInspection";
-import { FinalEvaluation } from "./features/finalization/FinalEvaluation";
 import { ReportDownload } from "./features/reports/ReportDownload";
+
+const CandidateInspection = lazy(() =>
+  import("./features/inspection/CandidateInspection").then((m) => ({
+    default: m.CandidateInspection,
+  })),
+);
+const FinalEvaluation = lazy(() =>
+  import("./features/finalization/FinalEvaluation").then((m) => ({
+    default: m.FinalEvaluation,
+  })),
+);
 import type {
   CandidateResponse,
   ConfigurationInput,
@@ -159,6 +168,16 @@ export function App(): React.JSX.Element {
   const [health, setHealth] = useState<HealthResponse | null>(null);
   const [healthLoading, setHealthLoading] = useState<boolean>(false);
   const [healthError, setHealthError] = useState<string | null>(null);
+  const latestTokenRef = useRef<string>(token);
+  latestTokenRef.current = token;
+  const stableApiClient = useMemo(
+    () =>
+      createApiClient({
+        baseUrl,
+        getToken: () => latestTokenRef.current.trim(),
+      }),
+    [baseUrl],
+  );
 
   // Secure URL: scrub secret ?token= parameter after reading into memory
   useEffect(() => {
@@ -2720,18 +2739,20 @@ export function App(): React.JSX.Element {
           leaderboard.job_id !== null &&
           (leaderboard.ranked.length > 0 ||
             (leaderboard.unranked && leaderboard.unranked.length > 0)) && (
-            <CandidateInspection
-              candidate={candidateDetails}
-              loading={candidateLoading}
-              error={candidateError}
-              onClearSelection={() => {
-                candidateRequestIdRef.current++;
-                setSelectedCandidateId(null);
-                setCandidateDetails(null);
-                setCandidateLoading(false);
-                setCandidateError(null);
-              }}
-            />
+            <Suspense fallback={null}>
+              <CandidateInspection
+                candidate={candidateDetails}
+                loading={candidateLoading}
+                error={candidateError}
+                onClearSelection={() => {
+                  candidateRequestIdRef.current++;
+                  setSelectedCandidateId(null);
+                  setCandidateDetails(null);
+                  setCandidateLoading(false);
+                  setCandidateError(null);
+                }}
+              />
+            </Suspense>
           )}
 
         {/* D25a: Final Holdout Evaluation */}
@@ -2741,18 +2762,17 @@ export function App(): React.JSX.Element {
           leaderboard.job_id !== null &&
           (leaderboard.ranked.length > 0 ||
             (leaderboard.unranked && leaderboard.unranked.length > 0)) && (
-            <FinalEvaluation
-              experimentId={leaderboard.experiment_id}
-              leaderboard={leaderboard}
-              apiClient={createApiClient({
-                baseUrl,
-                getToken: () => token.trim(),
-              })}
-              token={token}
-              isOpen={isFinalEvaluationOpen}
-              onToggleOpen={() => setIsFinalEvaluationOpen((prev) => !prev)}
-              onStatusChange={(st) => setFinalizationStatus(st)}
-            />
+            <Suspense fallback={null}>
+              <FinalEvaluation
+                experimentId={leaderboard.experiment_id}
+                leaderboard={leaderboard}
+                apiClient={stableApiClient}
+                token={token}
+                isOpen={isFinalEvaluationOpen}
+                onToggleOpen={() => setIsFinalEvaluationOpen((prev) => !prev)}
+                onStatusChange={(st) => setFinalizationStatus(st)}
+              />
+            </Suspense>
           )}
 
         {/* D25a: Experiment Report Download */}
@@ -2765,10 +2785,7 @@ export function App(): React.JSX.Element {
             <ReportDownload
               experimentId={leaderboard.experiment_id}
               finalizationState={finalizationStatus?.state}
-              apiClient={createApiClient({
-                baseUrl,
-                getToken: () => token.trim(),
-              })}
+              apiClient={stableApiClient}
             />
           )}
       </main>

@@ -431,3 +431,58 @@ def test_get_experiment_report_endpoint(tmp_path):
         verified = verify_report_zip(downloaded)
         assert verified["manifest"]["status"] == "cv_only"
         assert "CV only — holdout not evaluated" in verified["html"]
+
+
+def test_create_experiment_fast_path_matches_prepare_experiment(tmp_path, monkeypatch):
+    import pytest
+    from apps.api.database.repository import ConflictError
+    from apps.api.services import datasets, workflow
+    from ml.contracts import DatasetConfig, FeatureColumn, FeatureSchema, FeatureType, ResourceLimits
+
+    limits = ResourceLimits()
+    csv_body = "x,y\n" + "\n".join(f"{i * 0.5},{i * 1.5 + 1.0}" for i in range(40)) + "\n"
+    config = DatasetConfig(
+        TaskType.REGRESSION,
+        "y",
+        FeatureSchema((FeatureColumn("x", FeatureType.NUMERIC),)),
+        None,
+        False,
+    )
+
+    def _run(subdir: str, force_fallback: bool):
+        repo = JobRepository(tmp_path / subdir / "metadata.sqlite3")
+        staged = datasets.upload_root(repo) / "staged.csv"
+        staged.write_bytes(csv_body.encode("utf-8"))
+        up = datasets.publish_upload(repo, staged, limits)
+        cfg = workflow.configure(repo, up["dataset_id"], config, split_seed=42, limits=limits)
+        if force_fallback:
+            orig = workflow._DEFAULT_PREPARE_EXPERIMENT
+            monkeypatch.setattr(workflow, "prepare_experiment", lambda *a, **kw: orig(*a, **kw))
+        exp_id = workflow.create_experiment(repo, cfg["configuration_id"], "mae", model_seed=99, limits=limits)
+        default_exp_id = workflow.create_experiment(repo, cfg["configuration_id"], None, model_seed=42, limits=limits)
+        with repo._connection() as db:
+            row = dict(db.execute(
+                "SELECT run_json, payload_sha256, primary_metric, direction, queue_limit "
+                "FROM experiments WHERE experiment_id=?",
+                (exp_id,),
+            ).fetchone())
+            events = [r[0] for r in db.execute(
+                "SELECT event FROM audit_events WHERE entity_id=? ORDER BY rowid",
+                (exp_id,),
+            ).fetchall()]
+            exp_count = db.execute("SELECT count(*) FROM experiments").fetchone()[0]
+        return repo, up["dataset_id"], cfg["configuration_id"], row, events, exp_count, default_exp_id
+
+    repo_fast, dataset_id, cfg_id, fast_row, fast_events, fast_count, _ = _run("fast", force_fallback=False)
+    _, _, _, fallback_row, fallback_events, fallback_count, _ = _run("fallback", force_fallback=True)
+    assert fast_row == fallback_row
+    assert fast_events == fallback_events == ["experiment_registered"]
+    # Calling create_experiment with default RunConfig reuses configure()'s row (no duplicate).
+    assert fast_count == fallback_count == 2
+
+    # Fast-path must still reject a tampered source.csv on disk.
+    monkeypatch.undo()
+    source = datasets.upload_root(repo_fast) / dataset_id / "source.csv"
+    source.write_bytes(b"x,y\n999,999\n")
+    with pytest.raises(ConflictError, match="identity"):
+        workflow.create_experiment(repo_fast, cfg_id, "rmse", model_seed=101, limits=limits)

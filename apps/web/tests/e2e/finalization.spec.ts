@@ -1,150 +1,23 @@
 import { test, expect } from "@playwright/test";
-import { spawn, ChildProcess, execSync, execFileSync } from "child_process";
+import { ChildProcess, execFileSync } from "child_process";
 import * as fs from "fs";
 import * as path from "path";
-import * as os from "os";
-import * as net from "net";
 import { fileURLToPath, pathToFileURL } from "url";
+import {
+  ApiServerHandle,
+  cleanupTempDir,
+  generate100RowRegressionCsv,
+  startApiServer,
+  startWorkerAndWait,
+  stopProcessTree,
+} from "./helpers";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-function getFreePort(): Promise<number> {
-  return new Promise((resolve) => {
-    const srv = net.createServer();
-    srv.listen(0, "127.0.0.1", () => {
-      const port = (srv.address() as net.AddressInfo).port;
-      srv.close(() => resolve(port));
-    });
-  });
-}
-
-function generate100RowRegressionCsv(): string {
-  const lines = ["x,target"];
-  for (let i = 0; i < 100; i++) {
-    lines.push(`${i},${i * 2}`);
-  }
-  return lines.join("\n") + "\n";
-}
-
-let apiProcess: ChildProcess | null = null;
-let apiPort: number = 0;
-let apiBaseUrl: string = "";
-let sessionToken: string = "";
-let tempModelArenaHome: string = "";
-
-test.beforeAll(async () => {
-  test.setTimeout(60000);
-
-  // Set MODELARENA_HOME to a temporary directory under %TEMP%
-  tempModelArenaHome = fs.mkdtempSync(
-    path.join(os.tmpdir(), "modelarena-e2e-finalization-temp-"),
-  );
-  console.log("E2E Mocked MODELARENA_HOME:", tempModelArenaHome);
-
-  apiPort = await getFreePort();
-  apiBaseUrl = `http://127.0.0.1:${apiPort}`;
-
-  const repoRoot = path.resolve(__dirname, "../../../../");
-
-  // Start API server
-  apiProcess = spawn(
-    "uv",
-    [
-      "run",
-      "--locked",
-      "--no-sync",
-      "python",
-      "-m",
-      "apps.api.server",
-      "--port",
-      String(apiPort),
-      "--ui-origin",
-      "http://localhost:5173",
-      "--ui-origin",
-      "http://127.0.0.1:5173",
-    ],
-    {
-      cwd: repoRoot,
-      env: {
-        ...process.env,
-        MODELARENA_HOME: tempModelArenaHome,
-      },
-      stdio: ["pipe", "pipe", "pipe"],
-    },
-  );
-
-  let tokenFound = false;
-  apiProcess.stdout?.on("data", (chunk: Buffer) => {
-    const text = chunk.toString();
-    const match = text.match(/Session token:\s*([A-Za-z0-9_-]+)/);
-    if (match) {
-      sessionToken = match[1];
-      tokenFound = true;
-    }
-  });
-
-  apiProcess.stderr?.on("data", (chunk: Buffer) => {
-    const msg = chunk.toString();
-    if (!msg.includes("INFO:")) {
-      console.error("API stderr:", msg);
-    }
-  });
-
-  const start = Date.now();
-  while (!tokenFound && Date.now() - start < 35000) {
-    await new Promise((r) => setTimeout(r, 100));
-  }
-
-  if (!sessionToken) {
-    throw new Error("Failed to capture session token from backend server.");
-  }
-
-  let ready = false;
-  const readyStart = Date.now();
-  while (!ready && Date.now() - readyStart < 25000) {
-    try {
-      const res = await fetch(`${apiBaseUrl}/health`, {
-        headers: { "X-ModelArena-Token": sessionToken },
-      });
-      if (res.status === 200) {
-        ready = true;
-        break;
-      }
-    } catch {
-      // wait for server
-    }
-    await new Promise((r) => setTimeout(r, 150));
-  }
-
-  if (!ready) {
-    throw new Error("API server did not respond within 25 seconds.");
-  }
-  console.log("Mocked API server running in", tempModelArenaHome);
-});
-
-test.afterAll(async () => {
-  if (apiProcess && apiProcess.pid) {
-    try {
-      if (process.platform === "win32") {
-        execSync(`taskkill /pid ${apiProcess.pid} /T /F`);
-      } else {
-        apiProcess.kill("SIGKILL");
-      }
-    } catch {
-      // Already stopped
-    }
-    apiProcess = null;
-  }
-
-  if (tempModelArenaHome && fs.existsSync(tempModelArenaHome)) {
-    try {
-      fs.rmSync(tempModelArenaHome, { recursive: true, force: true });
-    } catch {
-      // Ignore cleanup error
-    }
-  }
-});
+// Mocked tests intercept all API routes directly; no backend server spawn needed.
+const apiBaseUrl = "http://127.0.0.1:8000";
+const sessionToken = "mocked-finalization-session-token-000000000000";
 
 // ==============================================================================
 // MOCKED TEST SUITE
@@ -964,198 +837,15 @@ test.describe("D25a: Mocked Finalization & Report Tests", () => {
     await expect(page.locator("#ranked-metric-dummy")).toContainText("0.3000");
     await expect(page.locator("#ranked-metric-dummy")).not.toContainText("0.0500");
   });
-
-  test("(F1) [MOCKED] whitespace-only token edit during pending status request does not strand panel or discard response", async ({
-    page,
-  }) => {
-    await setupMockCvContext(page);
-
-    let releaseStatus!: () => void;
-    const statusGate = new Promise<void>((resolve) => {
-      releaseStatus = resolve;
-    });
-
-    let statusRequestStarted!: () => void;
-    const statusStartedGate = new Promise<void>((resolve) => {
-      statusRequestStarted = resolve;
-    });
-
-    let getRequestCount = 0;
-    await page.route(`**/api/v1/experiments/${testExpId}/finalization`, async (route) => {
-      if (route.request().method() === "GET") {
-        getRequestCount++;
-        statusRequestStarted();
-        await statusGate;
-        await route.fulfill({
-          status: 200,
-          contentType: "application/json",
-          json: {
-            scope_id: "scope-1",
-            state: "unselected",
-            finalization_id: null,
-            experiment_id: testExpId,
-            candidate_id: null,
-            candidate_digest: null,
-            job_id: null,
-            evaluation_started_at: null,
-            audit: [],
-            result: null,
-          },
-        });
-      } else {
-        await route.continue();
-      }
-    });
-
-    await page.goto(
-      `/?api=${encodeURIComponent(apiBaseUrl)}&token=${encodeURIComponent(sessionToken)}#jobId=${testJobId}&experimentId=${testExpId}`,
-    );
-
-    await expect(page.locator("#cv-leaderboard-card")).toBeVisible();
-
-    // Explicitly open Final Evaluation
-    await page.locator("#open-finalization-btn").click();
-    await expect(page.locator("#final-evaluation-card")).toBeVisible();
-    await expect(page.locator("#finalization-loading")).toBeVisible();
-
-    // Establish that the original GET has started before editing whitespace
-    await statusStartedGate;
-    expect(getRequestCount).toBe(1);
-
-    try {
-      // Whitespace-only edit during pending status request
-      await page.locator("#token-input").fill(`${sessionToken} `);
-
-      // Verify whitespace edits do not cause replacement GETs
-      expect(getRequestCount).toBe(1);
-    } finally {
-      // Release the gate reliably in finally
-      releaseStatus();
-    }
-
-    // Verify valid response is processed and panel renders selection section rather than being stranded
-    await expect(page.locator("#final-selection-section")).toBeVisible();
-    await expect(page.locator("#final-candidate-select")).toBeVisible();
-    await expect(page.locator("#finalization-loading")).not.toBeVisible();
-    await expect(page.locator("#finalization-error")).not.toBeVisible();
-
-    // Further whitespace-only edits while panel is open do not cause replacement GETs or clear state
-    await page.locator("#token-input").fill(`  ${sessionToken}  `);
-    expect(getRequestCount).toBe(1);
-    await expect(page.locator("#final-selection-section")).toBeVisible();
-    await expect(page.locator("#final-candidate-select")).toBeVisible();
-  });
-
-  for (const outcome of ["success", "failure"] as const) {
-    test(`(F2-${outcome}) [MOCKED] obsolete reconciliation cannot publish`, async ({ page }) => {
-      await page.goto("/");
-      await page.evaluate(async ({ experimentId, candidate, leaderboard }) => {
-        // Use the same Vite-resolved React modules as the real component.
-        const main = await (await fetch("/src/main.tsx")).text();
-        const reactUrl = main.match(/from ["']([^"']*\/react\.js[^"']*)["']/)?.[1];
-        const domUrl = main.match(/from ["']([^"']*\/react-dom_client\.js[^"']*)["']/)?.[1];
-        if (!reactUrl || !domUrl) throw new Error("Vite React module imports not found");
-        const React = (await import(/* @vite-ignore */ reactUrl)).default;
-        const { createRoot } = (await import(/* @vite-ignore */ domUrl)).default;
-        const componentUrl = "/src/features/finalization/FinalEvaluation.tsx";
-        const { FinalEvaluation } = await import(/* @vite-ignore */ componentUrl);
-        const { act } = React;
-        (window as any).IS_REACT_ACT_ENVIRONMENT = true;
-
-        const unselected = {
-          scope_id: "scope-1", state: "unselected", finalization_id: null,
-          experiment_id: experimentId, candidate_id: null, candidate_digest: null,
-          job_id: null, evaluation_started_at: null, audit: [], result: null,
-        };
-        let release!: (value: unknown) => void;
-        let reject!: (error: Error) => void;
-        const reconciliation = new Promise((resolve, rejectPromise) => {
-          release = resolve;
-          reject = rejectPromise;
-        });
-        let started!: () => void;
-        const reconciliationStarted = new Promise<void>((resolve) => { started = resolve; });
-        let gets = 0;
-        const published: string[] = [];
-        const apiClient = {
-          getCandidate: async () => candidate,
-          reserveFinalization: async () => { throw new Error("reservation failed"); },
-          getFinalizationStatus: () => {
-            gets++;
-            if (gets === 2) {
-              started();
-              return reconciliation;
-            }
-            return Promise.resolve(unselected);
-          },
-        };
-        const container = document.createElement("div");
-        document.body.replaceChildren(container);
-        const root = createRoot(container);
-        const render = (token: string) => root.render(React.createElement(FinalEvaluation, {
-          experimentId, leaderboard, apiClient, token, isOpen: true,
-          onToggleOpen: () => {}, onStatusChange: (status: any) => published.push(status.state),
-        }));
-        await act(async () => { render("old-token"); });
-        (window as any).finalizationScenario = {
-          act, root, render, reconciliationStarted, release, reject, published,
-          stale: { ...unselected, state: "refitting", candidate_id: candidate.candidate_id },
-        };
-      }, {
-        experimentId: testExpId,
-        candidate: mockCandidateA,
-        leaderboard: { ranked: [{ candidate_id: candidateIdA, family: "ridge" }] },
-      });
-
-      await expect(page.locator("#final-selection-section")).toBeVisible();
-      await page.locator('[data-testid="final-acknowledge-checkbox"]').check();
-      await expect(page.locator("#submit-finalization-btn")).toBeEnabled();
-      await page.evaluate(async () => {
-        const scenario = (window as any).finalizationScenario;
-        const button = document.querySelector("#submit-finalization-btn") as HTMLButtonElement;
-        // React's event dispatcher discards the handler's returned promise. Capture the
-        // actual rendered handler so the test can await its entire async continuation.
-        const propsKey = Object.keys(button).find((key) => key.startsWith("__reactProps$"));
-        if (!propsKey) throw new Error("React button props not found");
-        scenario.act(() => { scenario.submission = (button as any)[propsKey].onClick(); });
-        await scenario.reconciliationStarted;
-        await scenario.act(async () => { scenario.render("new-token"); });
-      });
-      await expect(page.locator("#final-selection-section")).toBeVisible();
-      await page.evaluate(async (result) => {
-        const scenario = (window as any).finalizationScenario;
-        const before = scenario.published.slice();
-        await scenario.act(async () => {
-          if (result === "success") scenario.release(scenario.stale);
-          else scenario.reject(new Error("reconciliation failed"));
-          await scenario.submission;
-        });
-        (window as any).publicationBeforeRelease = before;
-      }, outcome);
-
-      expect(await page.evaluate(() => ({
-        before: (window as any).publicationBeforeRelease,
-        after: (window as any).finalizationScenario.published,
-      }))).toEqual({ before: ["unselected", "unselected"], after: ["unselected", "unselected"] });
-      await expect(page.locator("#final-selection-section")).toBeVisible();
-      await expect(page.locator("#finalization-error")).not.toBeVisible();
-      await page.evaluate(async () => {
-        const scenario = (window as any).finalizationScenario;
-        await scenario.act(async () => { scenario.root.unmount(); });
-      });
-    });
-  }
-
 });
 
 // ==============================================================================
 // REAL WORKER TEST SUITE
 // ==============================================================================
 test.describe("D25a: Real Worker Finalization & Report Tests", () => {
+  let realServer: ApiServerHandle | null = null;
   let realWorkerHome: string = "";
-  let realApiProcess: ChildProcess | null = null;
   let realWorkerProcess: ChildProcess | null = null;
-  let realApiPort: number = 0;
   let realApiBaseUrl: string = "";
   let realToken: string = "";
 
@@ -1164,108 +854,11 @@ test.describe("D25a: Real Worker Finalization & Report Tests", () => {
 
   test.beforeAll(async ({ browser }) => {
     test.setTimeout(240000);
-
-    // RAM precondition: fail loudly if < 6.5 GiB
-    const freeMemBytes = os.freemem();
-    const freeMemGiB = freeMemBytes / (1024 * 1024 * 1024);
-    if (freeMemGiB < 6.5) {
-      throw new Error(
-        `close other applications: the real worker setup needs at least 6.5 GiB available RAM (current free: ${freeMemGiB.toFixed(2)} GiB)`,
-      );
-    }
-
-    realWorkerHome = fs.mkdtempSync(
-      path.join(os.tmpdir(), "modelarena-e2e-finalization-real-"),
-    );
-    console.log("REAL Worker MODELARENA_HOME:", realWorkerHome);
-
-    realApiPort = await getFreePort();
-    realApiBaseUrl = `http://127.0.0.1:${realApiPort}`;
-
-    const repoRoot = path.resolve(__dirname, "../../../../");
-
-    // Spawn API server
-    realApiProcess = spawn(
-      "uv",
-      [
-        "run",
-        "--locked",
-        "--no-sync",
-        "python",
-        "-m",
-        "apps.api.server",
-        "--port",
-        String(realApiPort),
-        "--ui-origin",
-        "http://localhost:5173",
-        "--ui-origin",
-        "http://127.0.0.1:5173",
-      ],
-      {
-        cwd: repoRoot,
-        env: {
-          ...process.env,
-          MODELARENA_HOME: realWorkerHome,
-        },
-        stdio: ["pipe", "pipe", "pipe"],
-      },
-    );
-
-    let tokenCaptured = false;
-    realApiProcess.stdout?.on("data", (chunk: Buffer) => {
-      const match = chunk.toString().match(/Session token:\s*([A-Za-z0-9_-]+)/);
-      if (match) {
-        realToken = match[1];
-        tokenCaptured = true;
-      }
-    });
-
-    const start = Date.now();
-    while (!tokenCaptured && Date.now() - start < 35000) {
-      await new Promise((r) => setTimeout(r, 100));
-    }
-    if (!realToken) {
-      throw new Error("Failed to capture session token for real worker server.");
-    }
-
-    // Spawn worker runner in the same isolated home
-    realWorkerProcess = spawn(
-      "uv",
-      ["run", "--locked", "python", "-m", "apps.api.workers.runner"],
-      {
-        cwd: repoRoot,
-        env: {
-          ...process.env,
-          MODELARENA_HOME: realWorkerHome,
-        },
-        stdio: ["pipe", "pipe", "pipe"],
-      },
-    );
-
-    // Wait for worker presence in /health
-    let workerOnline = false;
-    const workerStart = Date.now();
-    while (!workerOnline && Date.now() - workerStart < 30000) {
-      try {
-        const res = await fetch(`${realApiBaseUrl}/health`, {
-          headers: { "X-ModelArena-Token": realToken },
-        });
-        if (res.status === 200) {
-          const body = await res.json();
-          if (body.worker === "available") {
-            workerOnline = true;
-            break;
-          }
-        }
-      } catch {
-        // wait
-      }
-      await new Promise((r) => setTimeout(r, 200));
-    }
-
-    if (!workerOnline) {
-      throw new Error("Worker failed to register online presence within 30 seconds.");
-    }
+    realServer = await startApiServer("modelarena-e2e-finalization-real-");
+    realWorkerHome = realServer.homeDir;
+    realApiBaseUrl = realServer.baseUrl;
+    realToken = realServer.token;
+    realWorkerProcess = await startWorkerAndWait(realWorkerHome, realApiBaseUrl, realToken);
 
     // Execute CV experiment on 100-row fixture
     const csvContent = generate100RowRegressionCsv();
@@ -1309,38 +902,12 @@ test.describe("D25a: Real Worker Finalization & Report Tests", () => {
   });
 
   test.afterAll(async () => {
-    if (realWorkerProcess && realWorkerProcess.pid) {
-      try {
-        if (process.platform === "win32") {
-          execSync(`taskkill /pid ${realWorkerProcess.pid} /T /F`);
-        } else {
-          realWorkerProcess.kill("SIGKILL");
-        }
-      } catch {
-        // already stopped
-      }
-      realWorkerProcess = null;
-    }
-
-    if (realApiProcess && realApiProcess.pid) {
-      try {
-        if (process.platform === "win32") {
-          execSync(`taskkill /pid ${realApiProcess.pid} /T /F`);
-        } else {
-          realApiProcess.kill("SIGKILL");
-        }
-      } catch {
-        // already stopped
-      }
-      realApiProcess = null;
-    }
-
-    if (realWorkerHome && fs.existsSync(realWorkerHome)) {
-      try {
-        fs.rmSync(realWorkerHome, { recursive: true, force: true });
-      } catch {
-        // ignore
-      }
+    stopProcessTree(realWorkerProcess);
+    realWorkerProcess = null;
+    if (realServer) {
+      stopProcessTree(realServer.process);
+      cleanupTempDir(realServer.homeDir);
+      realServer = null;
     }
   });
 

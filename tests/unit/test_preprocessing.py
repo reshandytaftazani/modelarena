@@ -88,3 +88,15 @@ def test_transform_requires_fit_and_matching_configuration():
 def test_invalid_numeric_cells_fail_safely(bad):
     with pytest.raises(ValueError, match="numeric|finite"):
         FoldPreprocessor().fit_transform(view(((bad, "a"), (1., "b"))))
+
+
+def test_fit_does_not_retain_frame_and_fit_transform_matches_separate_calls():
+    train = view(((1., "a"), (3., "b"), (None, None)))
+    standalone = FoldPreprocessor().fit(train)
+    assert standalone._pending_fit_frame is None
+    separate = standalone.transform(train)
+
+    combined_proc = FoldPreprocessor()
+    combined = combined_proc.fit_transform(train)
+    assert combined_proc._pending_fit_frame is None
+    np.testing.assert_array_equal(combined, separate)

@@ -43,40 +43,80 @@ def configure_dataset(data: "ValidatedDataset", config: DatasetConfig) -> Config
     if config.target not in data.columns or not names.issubset(data.columns):
         raise CsvValidationError("unknown_column", "Selected columns do not exist.")
     target_index = data.columns.index(config.target)
-    indices = tuple(data.columns.index(c.name) for c in config.features.columns)
+    col_specs = tuple((col.dtype, data.columns.index(col.name)) for col in config.features.columns)
+    all_numeric = all(dtype == FeatureType.NUMERIC for dtype, _ in col_specs)
+    is_regression = config.task == TaskType.REGRESSION
+    isfinite = math.isfinite
+    bool_map = {"true": True, "false": False, "1": True, "0": False}
     labels: list[str] = []
     targets: list[int | float] = []
     rows: list[tuple[FeatureValue, ...]] = []
-    for raw in data.rows:
-        label = raw[target_index]
-        if not label.strip():
-            raise CsvValidationError("missing_target", "Target labels cannot be missing.")
-        if config.task == TaskType.REGRESSION:
-            targets.append(_number(label, "invalid_target"))
-        else:
-            # Numeric nonfinite spellings are forbidden even for string labels.
-            try:
-                nonfinite = not math.isfinite(float(label))
-            except (ValueError, OverflowError):
-                nonfinite = False
-            if nonfinite:
-                raise CsvValidationError("invalid_target", "Target labels must be finite.")
-            labels.append(label)
-        values: list[FeatureValue] = []
-        for col, index in zip(config.features.columns, indices, strict=True):
-            value = raw[index]
-            if not value.strip():
-                values.append(None)
-            elif col.dtype == FeatureType.NUMERIC:
-                values.append(_number(value, "invalid_numeric_feature"))
-            elif col.dtype == FeatureType.BOOLEAN:
-                boolean = {"true": True, "false": False, "1": True, "0": False}.get(value.strip().lower())
-                if boolean is None:
-                    raise CsvValidationError("invalid_boolean_feature", "Boolean values must be true/false or 1/0.")
-                values.append(boolean)
+    if all_numeric:
+        indices = tuple(idx for _, idx in col_specs)
+        for raw in data.rows:
+            label = raw[target_index]
+            if not label or not label.strip():
+                raise CsvValidationError("missing_target", "Target labels cannot be missing.")
+            if is_regression:
+                try:
+                    num = float(label)
+                except (ValueError, OverflowError):
+                    raise CsvValidationError("invalid_target", "A declared numeric value is invalid.") from None
+                if not isfinite(num):
+                    raise CsvValidationError("invalid_target", "Numeric values must be finite.")
+                targets.append(num)
             else:
-                values.append(value)
-        rows.append(tuple(values))
+                try:
+                    nonfinite = not isfinite(float(label))
+                except (ValueError, OverflowError):
+                    nonfinite = False
+                if nonfinite:
+                    raise CsvValidationError("invalid_target", "Target labels must be finite.")
+                labels.append(label)
+            values: list[FeatureValue] = []
+            for idx in indices:
+                value = raw[idx]
+                if not value or not value.strip():
+                    values.append(None)
+                else:
+                    try:
+                        num = float(value)
+                    except (ValueError, OverflowError):
+                        raise CsvValidationError("invalid_numeric_feature", "A declared numeric value is invalid.") from None
+                    if not isfinite(num):
+                        raise CsvValidationError("invalid_numeric_feature", "Numeric values must be finite.")
+                    values.append(num)
+            rows.append(tuple(values))
+    else:
+        for raw in data.rows:
+            label = raw[target_index]
+            if not label or not label.strip():
+                raise CsvValidationError("missing_target", "Target labels cannot be missing.")
+            if is_regression:
+                targets.append(_number(label, "invalid_target"))
+            else:
+                try:
+                    nonfinite = not isfinite(float(label))
+                except (ValueError, OverflowError):
+                    nonfinite = False
+                if nonfinite:
+                    raise CsvValidationError("invalid_target", "Target labels must be finite.")
+                labels.append(label)
+            values = []
+            for dtype, idx in col_specs:
+                value = raw[idx]
+                if not value or not value.strip():
+                    values.append(None)
+                elif dtype == FeatureType.NUMERIC:
+                    values.append(_number(value, "invalid_numeric_feature"))
+                elif dtype == FeatureType.BOOLEAN:
+                    boolean = bool_map.get(value.strip().lower())
+                    if boolean is None:
+                        raise CsvValidationError("invalid_boolean_feature", "Boolean values must be true/false or 1/0.")
+                    values.append(boolean)
+                else:
+                    values.append(value)
+            rows.append(tuple(values))
     mapping: tuple[tuple[str, int], ...] = ()
     if config.task == TaskType.BINARY_CLASSIFICATION:
         distinct = set(labels)

@@ -32,7 +32,7 @@ interface CandidateInspectionProps {
   onClearSelection?: () => void;
 }
 
-export const CandidateInspection: React.FC<CandidateInspectionProps> = ({
+export const CandidateInspection: React.FC<CandidateInspectionProps> = React.memo(({
   candidate,
   loading,
   error,
@@ -1032,4 +1032,4 @@ export const CandidateInspection: React.FC<CandidateInspectionProps> = ({
       </CardContent>
     </Card>
   );
-};
+});

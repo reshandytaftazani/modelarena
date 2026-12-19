@@ -1,6 +1,10 @@
 """Finalization dispatch safety regressions; fixture data only."""
 
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
+from threading import Barrier
 from unittest.mock import patch
+import json
 import multiprocessing
 import os
 
@@ -9,12 +13,51 @@ import psutil
 import pytest
 
 from apps.api.database.repository import ConflictError, JobRepository, WorkerIdentity
-from apps.api.services.finalization import compute_candidate_digest, get_finalization_status, reserve
+from apps.api.services.finalization import (
+    compute_candidate_digest,
+    fixture_evaluate_holdout,
+    get_finalization_status,
+    reserve,
+    start_evaluation,
+)
+from apps.api.services.jobs import prepare_experiment
 from apps.api.services.retention import _key, _scope_hmac
-from apps.api.workers.supervisor import WorkerSupervisor
-from ml.contracts import TaskType
+from apps.api.workers.supervisor import WorkerSupervisor, _Outcome
+from ml.contracts import HoldoutCapability, TaskType
+from ml.data.csv_io import validate_csv
+from ml.evaluation.finalize import stage_final_bundle, validate_final_result_payload
 from tests.integration.test_classical_suite import prepared_fixture
-from tests.integration.test_review_finalization_regressions import claim_finalization, reservation
+
+
+@pytest.fixture
+def reservation(tmp_path):
+    repo, prepared, run, cv_job = prepared_fixture(tmp_path, TaskType.REGRESSION)
+    with repo._transaction() as db:
+        config = db.execute("SELECT c.scope_id, s.manifest_sha256 FROM experiments e "
+                            "JOIN configurations c ON c.configuration_id=e.configuration_id "
+                            "JOIN splits s ON s.split_id=c.split_id WHERE e.experiment_id=?",
+                            (prepared.experiment_id,)).fetchone()
+        db.execute("INSERT INTO candidates(candidate_id,experiment_id,job_id,attempt_id,family,status,config_sha256) "
+                   "VALUES(?,?,?,?,?,'completed',?)", ("candidate", prepared.experiment_id, cv_job.job_id,
+                   "cv-attempt", "dummy", "config-hash"))
+    digest = compute_candidate_digest("candidate", "dummy", config["manifest_sha256"], "config-hash", "rmse", 1.0, 42)
+    bundle = {"candidates": [{"family": "dummy", "eligible": True, "model_seed": 42,
+                              "summary": [{"name": "rmse", "mean": 1.0}]}]}
+    with patch.object(repo, "read_published_results", return_value=bundle):
+        selection, job = reserve(repo, prepared.experiment_id, "candidate", digest, True)
+        yield repo, prepared, run, selection, job, bundle
+
+
+def claim_finalization(repo, job):
+    with repo._transaction() as db:
+        db.execute("UPDATE jobs SET state='cancelled' WHERE kind='cv' AND state='queued'")
+    owner = WorkerIdentity("fixture-owner", repo.lease_generation())
+    pid = os.getpid()
+    created = psutil.Process(pid).create_time()
+    claimed = repo.claim_next(owner, kind="finalization", supervisor_process=(pid, created))
+    assert claimed.job_id == job.job_id
+    repo.record_child(owner, claimed.job_id, claimed.attempt_id, pid, created)
+    return owner, claimed
 
 
 def test_probe_worker_must_not_claim_finalization(reservation):
@@ -642,15 +685,9 @@ def test_production_finalization_post_start_crash_remains_locked(tmp_path):
         repo.retry_pre_evaluation(selection.finalization_id, "post-crash-retry")
 
 
-def test_production_finalization_stale_attempt_fencing(tmp_path):
-    from apps.api.services.finalization import start_evaluation
-
-    repo, prepared, run, cand_id, digest, scope_id = _run_fixture_cv(tmp_path)
-    selection, job = reserve(repo, prepared.experiment_id, cand_id, digest, acknowledge=True)
-
-    owner = WorkerIdentity("owner-stale", repo.lease_generation())
-    claimed = repo.claim_next(owner, supervisor_process=(os.getpid(), psutil.Process().create_time()), kind="finalization")
-    assert claimed is not None
+def test_production_finalization_stale_attempt_fencing(reservation):
+    repo, _, _, selection, job, _ = reservation
+    owner, claimed = claim_finalization(repo, job)
 
     with repo._transaction() as db:
         db.execute("UPDATE worker_lease SET generation=generation+1 WHERE singleton=1")
@@ -685,21 +722,248 @@ def test_production_finalization_complete_staged_bundle_recovery_without_recompu
     assert repo.get_job(job.job_id).state == "completed"
 
 
-def test_reservation_durably_binds_evidence_and_budget_enforcing_identity(tmp_path):
-    repo, prepared, run, cand_id, digest, scope_id = _run_fixture_cv(tmp_path)
-    selection, job = reserve(repo, prepared.experiment_id, cand_id, digest, acknowledge=True)
-
-    fin = repo.get_finalization(scope_id)
-    assert fin["evidence_sha256"] is not None
-    assert "plan_json" in fin and fin["plan_json"] is not None
-
+def test_reservation_durably_binds_evidence_and_budget_enforcing_identity(reservation):
+    repo, _, _, selection, job, _ = reservation
     repo.request_cancel(job.job_id)
     with repo._transaction() as db:
         db.execute("UPDATE jobs SET state='cancelled' WHERE job_id=?", (job.job_id,))
         db.execute("UPDATE finalizations SET state='retryable_pre_evaluation' WHERE finalization_id=?",
                    (selection.finalization_id,))
-
-    with repo._transaction() as db:
-        db.execute("UPDATE candidates SET config_sha256='tampered' WHERE candidate_id=?", (cand_id,))
+        db.execute("UPDATE candidates SET config_sha256='tampered' WHERE candidate_id=?", (selection.candidate_id,))
     with pytest.raises(ConflictError):
         repo.retry_pre_evaluation(selection.finalization_id, "retry-tampered")
+
+
+# --- Consolidated repository & supervisor finalization safety regressions ---
+
+
+def _valid_bundle_payload(selection):
+    return {
+        "finalization_id": selection.finalization_id,
+        "scope_id": selection.scope_id,
+        "candidate_id": selection.candidate_id,
+        "candidate_digest": selection.candidate_digest,
+        "task": selection.task.value,
+        "primary_metric": selection.primary_metric,
+        "evaluation_seconds": 0.05,
+        "evaluated_at": "2026-10-31T00:00:00+00:00",
+        "metrics": {"task": selection.task.value, "metrics": []},
+    }
+
+
+def test_retry_rejects_queued_running_and_missing_child_identity(reservation):
+    repo, _, _, selection, job, _ = reservation
+    with pytest.raises(ConflictError):
+        repo.retry_pre_evaluation(selection.finalization_id, "queued-retry")
+    with repo._transaction() as db:
+        db.execute("UPDATE jobs SET state='cancelled' WHERE kind='cv' AND state='queued'")
+    assert repo.claim_next(WorkerIdentity("owner", 1), kind="finalization").job_id == job.job_id
+    with pytest.raises(ConflictError):
+        repo.retry_pre_evaluation(selection.finalization_id, "running-retry")
+    with repo._transaction() as db:
+        db.execute("UPDATE jobs SET state='failed',attempt_id='missing-child',owner_token='owner',owner_generation=1 WHERE job_id=?", (job.job_id,))
+        db.execute("UPDATE finalizations SET state='retryable_pre_evaluation' WHERE finalization_id=?", (selection.finalization_id,))
+    with pytest.raises(ConflictError):
+        repo.retry_pre_evaluation(selection.finalization_id, "missing-child-retry")
+
+
+def test_concurrent_retries_and_idempotency_after_queued_cancel(reservation):
+    repo, _, _, selection, job, _ = reservation
+    repo.request_cancel(job.job_id)
+    barrier = Barrier(2)
+    def attempt(key):
+        barrier.wait()
+        try:
+            return repo.retry_pre_evaluation(selection.finalization_id, key).job_id
+        except ConflictError:
+            return None
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = list(pool.map(attempt, ("retry-a", "retry-b")))
+    assert len([r for r in results if r is not None]) == 1
+    winning_key = "retry-a" if results[0] else "retry-b"
+    assert repo.retry_pre_evaluation(selection.finalization_id, winning_key).job_id in results
+
+
+def test_cross_experiment_candidate_rejected_before_scope_lock(tmp_path):
+    repo, prepared, run, cv_job = prepared_fixture(tmp_path, TaskType.REGRESSION)
+    other = prepare_experiment(repo, validate_csv(tmp_path / "input.csv", run.limits),
+                               prepared.context.training.config, replace(run, model_seed=43))
+    with repo._transaction() as db:
+        db.execute("INSERT INTO candidates(candidate_id,experiment_id,job_id,attempt_id,family,status,config_sha256) "
+                   "VALUES(?,?,?,?,?,'completed',?)", ("candidate", prepared.experiment_id, cv_job.job_id,
+                   "cv-attempt", "dummy", "config-hash"))
+    with pytest.raises(ConflictError):
+        reserve(repo, other.experiment_id, "candidate", "a" * 64, True)
+    with repo._connection() as db:
+        assert db.execute("SELECT count(*) FROM finalizations").fetchone()[0] == 0
+
+
+@pytest.mark.parametrize("liveness,allowed", [("alive", False), ("unknown", False), ("dead", True)])
+def test_retry_requires_verified_child_death(reservation, liveness, allowed):
+    repo, _, _, selection, job, _ = reservation
+    with repo._transaction() as db:
+        db.execute("UPDATE jobs SET state='failed',attempt_id='prior',owner_token='owner',owner_generation=1 WHERE job_id=?", (job.job_id,))
+        db.execute("INSERT INTO worker_processes(attempt_id,supervisor_pid,supervisor_created,child_pid,child_created) VALUES('prior',1,1,2,1)")
+        db.execute("UPDATE finalizations SET state='retryable_pre_evaluation' WHERE finalization_id=?", (selection.finalization_id,))
+    with patch("apps.api.database.repository.process_liveness", return_value=liveness):
+        if allowed:
+            assert repo.retry_pre_evaluation(selection.finalization_id, "retry").job_id != job.job_id
+        else:
+            with pytest.raises(ConflictError):
+                repo.retry_pre_evaluation(selection.finalization_id, "retry")
+
+
+def test_evaluation_capability_is_bound_single_use_and_fenced(reservation):
+    repo, _, _, selection, job, _ = reservation
+    with pytest.raises(ConflictError):
+        start_evaluation(repo, selection.finalization_id, selection.candidate_digest)
+    owner, claimed = claim_finalization(repo, job)
+    with pytest.raises(ConflictError):
+        start_evaluation(repo, selection.finalization_id, selection.candidate_digest,
+                         owner=owner, job_id=job.job_id, attempt_id="stale-attempt")
+    capability = start_evaluation(repo, selection.finalization_id, selection.candidate_digest,
+                                  owner=owner, job_id=job.job_id, attempt_id=claimed.attempt_id)
+    values = {name: getattr(capability, name) for name in capability.__dataclass_fields__}
+    for field, value in (("scope_id", "wrong"), ("attempt_id", "wrong"),
+                         ("candidate_digest", "wrong"), ("_auth_token", "a" * 64)):
+        with pytest.raises(ConflictError):
+            fixture_evaluate_holdout(repo, HoldoutCapability._issue(**(values | {field: value})))
+    assert fixture_evaluate_holdout(repo, capability).scope_id == selection.scope_id
+    with pytest.raises(ConflictError):
+        fixture_evaluate_holdout(repo, capability)
+    with pytest.raises(ConflictError):
+        repo.retry_pre_evaluation(selection.finalization_id, "after-start")
+
+
+def test_concurrent_evaluation_start_has_one_winner(reservation):
+    repo, _, _, selection, job, _ = reservation
+    owner, claimed = claim_finalization(repo, job)
+    barrier = Barrier(2)
+    def attempt(_):
+        barrier.wait()
+        try:
+            return start_evaluation(repo, selection.finalization_id, selection.candidate_digest,
+                                    owner=owner, job_id=job.job_id, attempt_id=claimed.attempt_id)
+        except ConflictError:
+            return None
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = list(pool.map(attempt, range(2)))
+    assert sum(result is not None for result in results) == 1
+
+
+@pytest.mark.parametrize("sample", [None, [[1.25, -0.5], [2.0, 3.0]]])
+def test_final_result_legacy_and_sample_publication(reservation, sample):
+    from apps.api.database.repository import NotFoundError
+    repo, prepared, _, selection, job, _ = reservation
+    owner, claimed = claim_finalization(repo, job)
+    capability = start_evaluation(repo, selection.finalization_id, selection.candidate_digest,
+                                  owner=owner, job_id=job.job_id, attempt_id=claimed.attempt_id)
+    repo.consume_holdout_authorization(capability)
+    payload = {**_valid_bundle_payload(selection), "evaluation_seconds": 0.1, "evaluated_at": "now"}
+    if sample is not None:
+        payload["regression_residuals"] = sample
+    folder, checksum = stage_final_bundle(repo.path.parent, selection.finalization_id, selection.scope_id,
+                                          claimed.attempt_id, selection.candidate_id, payload)
+    assert get_finalization_status(repo, prepared.experiment_id)["result"] is None
+    with pytest.raises(NotFoundError):
+        repo.read_published_final_result(selection.scope_id)
+    repo.publish_finalization(owner, job.job_id, claimed.attempt_id, selection.finalization_id,
+                              str(folder), checksum)
+    assert repo.read_published_final_result(selection.scope_id) == payload
+    assert get_finalization_status(repo, prepared.experiment_id)["result"] == payload
+
+
+@pytest.mark.parametrize("sample", [[[True, 1]], [[1, "2"]], [[1]], [[1, 2, 3]], [[1, 2]] * 2001])
+def test_invalid_residual_sample_cannot_publish(reservation, sample):
+    repo, _, _, selection, job, _ = reservation
+    owner, claimed = claim_finalization(repo, job)
+    capability = start_evaluation(repo, selection.finalization_id, selection.candidate_digest,
+                                  owner=owner, job_id=job.job_id, attempt_id=claimed.attempt_id)
+    repo.consume_holdout_authorization(capability)
+    payload = {**_valid_bundle_payload(selection), "regression_residuals": sample}
+    folder, checksum = stage_final_bundle(repo.path.parent, selection.finalization_id, selection.scope_id,
+                                          claimed.attempt_id, selection.candidate_id, payload)
+    with pytest.raises(ValueError, match="schema or identity"):
+        repo.publish_finalization(owner, job.job_id, claimed.attempt_id, selection.finalization_id,
+                                  str(folder), checksum)
+    assert repo.get_finalization(selection.scope_id)["state"] == "evaluating"
+
+
+@pytest.mark.parametrize("task,sample", [("regression", [[float("inf"), 2]]),
+                                         ("regression", [[1, float("nan")]]),
+                                         ("binary_classification", [[1, 2]])])
+def test_nonfinite_or_classification_residual_payload_is_invalid(task, sample):
+    payload = {"finalization_id": "f", "scope_id": "s", "candidate_id": "c", "task": task,
+               "primary_metric": "rmse", "metrics": {"task": task, "metrics": []},
+               "evaluation_seconds": 0.1, "evaluated_at": "now", "regression_residuals": sample}
+    assert not validate_final_result_payload(payload)
+
+
+@pytest.mark.parametrize("state", ["reserved", "refitting", "evaluating", "locked_failed"])
+def test_unpublished_states_do_not_disclose_final_result(reservation, state):
+    repo, prepared, _, selection, _, _ = reservation
+    with repo._transaction() as db:
+        db.execute("UPDATE finalizations SET state=? WHERE finalization_id=?", (state, selection.finalization_id))
+    status = get_finalization_status(repo, prepared.experiment_id)
+    assert status["state"] == state and status["result"] is None
+
+
+def test_stale_finalization_supervisor_and_cancel_lock_and_recovery(reservation):
+    repo, _, run, selection, job, _ = reservation
+    owner, claimed = claim_finalization(repo, job)
+    worker = WorkerSupervisor(repo, workload="finalization", limits=run.limits)
+    worker.owner = owner
+    with repo._transaction() as db:
+        db.execute("UPDATE worker_lease SET generation=generation+1, owner_token='new-owner' WHERE singleton=1")
+    with pytest.raises(ConflictError):
+        worker._publish(claimed, claimed.attempt_id, _Outcome("failed", "failed", "child_exited"))
+    with repo._connection() as db:
+        lease = db.execute("SELECT owner_token,active_job_id FROM worker_lease WHERE singleton=1").fetchone()
+    assert tuple(lease) == ("new-owner", job.job_id)
+
+
+def test_cancel_before_publication_durably_locks(reservation):
+    repo, _, _, selection, job, _ = reservation
+    owner, claimed = claim_finalization(repo, job)
+    with repo._transaction() as db:
+        db.execute("UPDATE finalizations SET state='evaluating',evaluation_started_at='now',attempt_id=? WHERE finalization_id=?",
+                   (claimed.attempt_id, selection.finalization_id))
+    repo.request_cancel(job.job_id)
+    result = repo.publish_finalization(owner, job.job_id, claimed.attempt_id, selection.finalization_id,
+                                       "unused", "unused")
+    assert result.state == "cancelled"
+    assert repo.get_finalization(selection.scope_id)["state"] == "locked_failed"
+    assert repo.reconcile_worker()
+
+
+def test_live_supervisor_recovery_releases_lease_and_rejects_corrupt_bundles(reservation):
+    repo, _, run, selection, job, _ = reservation
+    owner, claimed = claim_finalization(repo, job)
+    with repo._transaction() as db:
+        db.execute("UPDATE finalizations SET state='evaluating',evaluation_started_at='now',attempt_id=? WHERE finalization_id=?",
+                   (claimed.attempt_id, selection.finalization_id))
+    stage_final_bundle(repo.path.parent, selection.finalization_id, selection.scope_id,
+                       claimed.attempt_id, "wrong-candidate", {"ok": True})
+    with repo._transaction() as db:
+        fin = db.execute("SELECT * FROM finalizations WHERE finalization_id=?", (selection.finalization_id,)).fetchone()
+        assert not repo._try_recover_staged_final_bundle(db, fin, claimed.attempt_id, "now")
+    # Overwrite with valid staged bundle and verify live supervisor recovery publishes & releases lease
+    import shutil
+    shutil.rmtree(repo.path.parent / "final" / selection.scope_id / claimed.attempt_id)
+    stage_final_bundle(repo.path.parent, selection.finalization_id, selection.scope_id,
+                       claimed.attempt_id, selection.candidate_id, _valid_bundle_payload(selection))
+    worker = WorkerSupervisor(repo, workload="finalization", limits=run.limits)
+    worker.owner = owner
+    result = worker._publish(claimed, claimed.attempt_id, _Outcome("failed", "failed", "child_exited"))
+    assert result.state == "completed"
+    with repo._connection() as db:
+        assert db.execute("SELECT active_job_id FROM worker_lease WHERE singleton=1").fetchone()[0] is None
+
+
+def test_production_worker_claims_finalization(reservation, monkeypatch):
+    repo, _, run, _, job, _ = reservation
+    with repo._transaction() as db:
+        db.execute("UPDATE jobs SET state='cancelled' WHERE kind='cv' AND state='queued'")
+    worker = WorkerSupervisor(repo, workload="classical", load_from_storage=True, claim_all=True, limits=run.limits)
+    monkeypatch.setattr(worker, "_execute", lambda claimed: claimed)
+    assert worker.run_once().job_id == job.job_id

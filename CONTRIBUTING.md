@@ -46,6 +46,16 @@ uv lock --check
 git diff --check
 ```
 
+## Architecture Extension Points
+
+The codebase keeps pure ML, API/SQLite orchestration, worker execution, and React UI strictly separated so future P1/P2 features can plug in without rewriting the core:
+
+- **New model families & hyperparameter tuning:** Register families in `ml/models/classical.py` (`classical_families`, `model_families`, `make_classical`) or `ml/models/mlp.py`; custom PyTorch `DataLoader`/`nn.Module`/`loss_fn` inputs work out of the box in `ml/training/mlp_loop.py` (fast-path slicing automatically falls back to standard PyTorch iteration).
+- **Preprocessing & feature policies:** Extend `ml/preprocessing/factory.py` behind `FoldPreprocessor` so every transformation remains strictly fold-local and memory-guarded.
+- **Metrics, splits & post-CV diagnostics:** Add metrics in `ml/evaluation/metrics.py` and new splitters (e.g., grouped/temporal) in `ml/data/splits.py` alongside frozen dataclasses in `ml/contracts.py`. Validation-only diagnostics (such as P1 permutation importance) must consume outer-validation folds only, never holdout.
+- **Database & worker workloads:** Add forward SQLite schema migrations via `SCHEMA_VERSION` in `apps/api/database/schema.py`, and dispatch new isolated child workloads in `apps/api/workers/execute.py`.
+- **Frontend views & E2E tests:** Add feature modules under `apps/web/src/features/` using `React.lazy` for heavy chart/report views, and reuse `apps/web/tests/e2e/helpers.ts` for Playwright tests.
+
 ## Pull Request Guidelines
 
 - Keep changes focused and minimal; prefer standard library and existing helpers over new dependencies or abstractions.

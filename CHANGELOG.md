@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- **Performance optimizations (CPU/I/O/IPC/UI):**
+  - Accelerated CSV parsing (`ml/data/csv_io.py`, `5.8x`), dataset validation/configuration (`ml/data/validation.py`), single-pass `FoldPreprocessor` fit/transform DataFrame reuse (`ml/preprocessing/factory.py`), and frozen-split `workflow.create_experiment` (`62x`) / `load_experiment` (`3.3x`).
+  - Batched MLflow metric/param writes with `client.log_batch` + SQLite WAL mode (`ml/tracking/mlflow_store.py`, `~15x–19x` faster warm tracking) and silenced noisy agent-hint banners.
+  - Accelerated PyTorch CPU MLP training (`~2.6x` faster per fold on California Housing via direct tensor batch slicing, single-pass `inference_mode` validation, fused Adam, `zero_grad(set_to_none=True)`, and small-matrix single-thread guard), made `import torch` lazy on classical/finalization paths, and enabled OpenMP `T` (BLAS `1`) for `hist_gradient_boosting`.
+  - Replaced `sleep(0.1)` supervisor polling with `multiprocessing.connection.wait` (`<0.2 ms` wakeup) and shortened worker idle poll interval from `2s` to `0.2s`.
+  - Split heavy frontend chart/icon bundles (`recharts`, `lucide-react`) via Vite `manualChunks`, lazy-loaded `CandidateInspection` and `FinalEvaluation`, and memoized API client/inspection renders (`701 kB` → `84.58 kB` initial JS chunk, `8.3x` smaller).
+  - Reduced end-to-end demo runtime from `40.3s` → `28.5s` (Breast Cancer) and `204.2s` → `110.2s` (California Housing, `1.85x` faster) with identical verified metrics.
+- **Test suite streamlining:** Consolidated redundant backend and Playwright tests (`774` → `711` full-suite pytest in `9m32s` vs `16m57s`, plus 5 new fast-path parity tests = `716` collected; `56` → `49` Playwright E2E in `3.2m` vs `4.4m`) with shared `apps/web/tests/e2e/helpers.ts` while preserving 100% P0.1–P0.13 coverage and zero skips.
+- **Fast-path parity hardening:** Scoped `FoldPreprocessor` fit-frame reuse strictly to `fit_transform()` (no retained DataFrame on standalone `fit()`), aligned `workflow.create_experiment` fast-path `payload_sha256` with `register_experiment`, and matched `train_mlp` fast-path shuffling bit-for-bit to PyTorch's `DataLoader` sampler.
+
+### Removed
+- Stripped retired OS-level host-admission dead hooks from `apps/api/database/{schema,repository}.py`, `apps/api/services/retention.py`, and `apps/api/workers/{supervisor,execute}.py`.
+- Removed unused frontend compatibility shims (`apps/web/lib/`).
+- Removed 3 redundant ad-hoc review test files (`test_review_watchdog.py`, `test_d19a_independent_review.py`, `test_review_finalization_regressions.py`) after merging all unique safety checks into their canonical P0 test owners.
+
 ### Planned (Post-MVP P1/P2 Backlog)
 - Nested `RandomizedSearchCV` (capped at 12 configurations per model, strictly fold-local).
 - Validation-only permutation feature importance.

@@ -12,7 +12,6 @@ import os
 from pathlib import Path
 
 import numpy as np
-import torch
 
 from apps.api.database.repository import JobRepository
 from apps.api.services.partitions import _folder
@@ -92,9 +91,10 @@ def score_holdout(model, view: HoldoutView, task: TaskType) -> tuple[MetricBundl
     y_true = np.asarray(view.targets)
     if task == TaskType.BINARY_CLASSIFICATION:
         if model.plan.epoch_budget is not None:
+            import torch
             model.model.eval()
-            with torch.no_grad():
-                tensor_x = torch.from_numpy(encoded.astype(np.float32))
+            with torch.inference_mode():
+                tensor_x = torch.from_numpy(encoded.astype(np.float32, copy=False))
                 logits = model.model(tensor_x).squeeze(-1)
                 probabilities = torch.sigmoid(logits).cpu().numpy()
                 predictions = (probabilities >= 0.5).astype(int)
@@ -108,9 +108,10 @@ def score_holdout(model, view: HoldoutView, task: TaskType) -> tuple[MetricBundl
         return score_predictions(task, y_true, predictions, probabilities), None
     else:
         if model.plan.epoch_budget is not None:
+            import torch
             model.model.eval()
-            with torch.no_grad():
-                tensor_x = torch.from_numpy(encoded.astype(np.float32))
+            with torch.inference_mode():
+                tensor_x = torch.from_numpy(encoded.astype(np.float32, copy=False))
                 logits = model.model(tensor_x).squeeze(-1)
                 predictions = logits.cpu().numpy()
         else:

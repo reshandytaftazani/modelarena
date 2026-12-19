@@ -8,9 +8,13 @@ import math
 import os
 import sqlite3
 import stat
+import time
 from urllib.parse import urlsplit
 from urllib.request import url2pathname
 
+os.environ.setdefault("MLFLOW_DISABLE_AGENT_HINT", "1")
+
+from mlflow.entities import Metric, Param
 from mlflow.tracking import MlflowClient
 
 from ml.tracking.manifest import file_digest
@@ -278,14 +282,39 @@ def purge_tracking(path: Path, tracking: dict, remove_directory) -> None:
     verify_tracking_absent(path, tracking)
 
 
+def _log_batch_chunked(client: MlflowClient, run_id: str, metrics: list[Metric], params: list[Param]) -> None:
+    """Persist metrics and params in bounded batch transactions instead of per-call commits."""
+    if not metrics and not params:
+        return
+    # MLflow limits single log_batch requests to 1000 metrics and 100 params.
+    p_offset = 0
+    m_offset = 0
+    while m_offset < len(metrics) or p_offset < len(params):
+        m_chunk = metrics[m_offset:m_offset + 1000]
+        p_chunk = params[p_offset:p_offset + 100]
+        client.log_batch(run_id, metrics=m_chunk, params=p_chunk)
+        m_offset += 1000
+        p_offset += 100
+
+
 def track_attempt(home: Path, job, candidates: list[dict]) -> tuple[dict, MlflowClient]:
     home = Path(home).resolve()
     artifacts = home / "mlflow-artifacts"
     artifacts.mkdir(parents=True, exist_ok=True)
-    client = MlflowClient(tracking_uri="sqlite:///" + (home / "mlflow.sqlite3").as_posix())
+    db_path = home / "mlflow.sqlite3"
+    client = MlflowClient(tracking_uri="sqlite:///" + db_path.as_posix())
     name = "modelarena-" + job.experiment_id
     experiment = client.get_experiment_by_name(name)
     experiment_id = experiment.experiment_id if experiment else client.create_experiment(name, artifact_location=artifacts.as_uri())
+    # Enable WAL mode once the store file exists so batch writes avoid per-commit
+    # rollback journal syncs on Windows NTFS (fully compatible with retention.py).
+    if db_path.is_file():
+        try:
+            with closing(sqlite3.connect(db_path, timeout=5.0)) as conn:
+                if conn.execute("PRAGMA journal_mode").fetchone()[0].lower() != "wal":
+                    conn.execute("PRAGMA journal_mode=WAL")
+        except sqlite3.Error:
+            pass
     common = {"modelarena.experiment_id": job.experiment_id, "modelarena.job_id": job.job_id,
               "modelarena.attempt_id": job.attempt_id}
 
@@ -295,53 +324,63 @@ def track_attempt(home: Path, job, candidates: list[dict]) -> tuple[dict, Mlflow
             tags["mlflow.parentRunId"] = parent
         return client.create_run(experiment_id, tags=tags).info.run_id
 
+    ts = int(time.time() * 1000)
     parent = create("attempt")
     ids = {"parent": parent, "candidates": {}}
     for candidate in candidates:
         family = candidate["family"]
         cid = create("candidate", parent, {"modelarena.family": family})
         ids["candidates"][family] = {"run_id": cid, "folds": {}}
-        client.log_param(cid, "model_seed", candidate["model_seed"])
-        client.log_param(cid, "primary_metric", candidate["primary_metric"])
+        c_params = [
+            Param("model_seed", str(candidate["model_seed"])),
+            Param("primary_metric", str(candidate["primary_metric"])),
+        ]
         if family == "mlp":
-            client.log_param(cid, "max_epochs", candidate["run_config"]["limits"]["max_epochs"])
-            client.log_param(cid, "patience", 10)
-            client.log_param(cid, "batch_size", 32)
-            client.log_param(cid, "lr", 1e-3)
-            client.log_param(cid, "hidden_dims", "64,32")
+            c_params.extend([
+                Param("max_epochs", str(candidate["run_config"]["limits"]["max_epochs"])),
+                Param("patience", "10"),
+                Param("batch_size", "32"),
+                Param("lr", str(1e-3)),
+                Param("hidden_dims", "64,32"),
+            ])
+        c_metrics: list[Metric] = []
         for summary in candidate["summary"]:
             for key in ("mean", "std"):
                 value = summary[key]
                 if value is not None and math.isfinite(value):
-                    client.log_metric(cid, summary["name"] + "_" + key, value)
+                    c_metrics.append(Metric(summary["name"] + "_" + key, float(value), ts, 0))
+        _log_batch_chunked(client, cid, c_metrics, c_params)
         for fold in candidate["folds"]:
             fid = create("fold", cid, {"modelarena.family": family, "modelarena.fold_index": str(fold["fold_index"])})
             ids["candidates"][family]["folds"][str(fold["fold_index"])] = fid
-            client.log_param(fid, "status", fold["status"])
-            client.log_metric(fid, "fit_seconds", fold["fit_seconds"])
-            client.log_metric(fid, "score_seconds", fold["score_seconds"])
+            f_params = [Param("status", str(fold["status"]))]
+            f_metrics = [
+                Metric("fit_seconds", float(fold["fit_seconds"]), ts, 0),
+                Metric("score_seconds", float(fold["score_seconds"]), ts, 0),
+            ]
             if fold.get("best_epoch") is not None:
-                client.log_metric(fid, "best_epoch", fold["best_epoch"])
+                f_metrics.append(Metric("best_epoch", float(fold["best_epoch"]), ts, 0))
             if fold.get("epochs_trained") is not None:
-                client.log_metric(fid, "epochs_trained", fold["epochs_trained"])
+                f_metrics.append(Metric("epochs_trained", float(fold["epochs_trained"]), ts, 0))
             if fold.get("inner_fit_row_count") is not None:
-                client.log_metric(fid, "inner_fit_row_count", fold["inner_fit_row_count"])
+                f_metrics.append(Metric("inner_fit_row_count", float(fold["inner_fit_row_count"]), ts, 0))
             if fold.get("stop_reason") is not None:
-                client.log_param(fid, "stop_reason", fold["stop_reason"])
+                f_params.append(Param("stop_reason", str(fold["stop_reason"])))
             if fold.get("loss_curve"):
                 for point in fold["loss_curve"]:
-                    epoch = point["epoch"] if isinstance(point, dict) else point.epoch
+                    epoch = int(point["epoch"] if isinstance(point, dict) else point.epoch)
                     train_loss = point["train_loss"] if isinstance(point, dict) else point.train_loss
                     val_loss = point["val_loss"] if isinstance(point, dict) else point.val_loss
                     if train_loss is not None and math.isfinite(train_loss):
-                        client.log_metric(fid, "train_loss", train_loss, step=epoch)
+                        f_metrics.append(Metric("train_loss", float(train_loss), ts, epoch))
                     if val_loss is not None and math.isfinite(val_loss):
-                        client.log_metric(fid, "val_loss", val_loss, step=epoch)
+                        f_metrics.append(Metric("val_loss", float(val_loss), ts, epoch))
             if fold["metrics"] is not None:
                 for metric in fold["metrics"]["metrics"]:
                     value = metric["value"]
                     if value is not None and math.isfinite(value):
-                        client.log_metric(fid, metric["name"], value)
+                        f_metrics.append(Metric(metric["name"], float(value), ts, 0))
+            _log_batch_chunked(client, fid, f_metrics, f_params)
             client.set_terminated(fid, status="FINISHED")
         client.set_terminated(cid, status="FINISHED")
     return ids, client

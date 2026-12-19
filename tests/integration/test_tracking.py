@@ -8,17 +8,19 @@ from mlflow.tracking import MlflowClient
 
 from apps.api.database.repository import JobRepository
 from apps.api.workers.supervisor import WorkerSupervisor
-from ml.contracts import TaskType
+from ml.contracts import ResourceLimits, RunConfig, TaskType
 from tests.integration.test_classical_suite import prepared_fixture
+
+_FAST_RUN = RunConfig(limits=ResourceLimits(compute_threads=2, max_epochs=2))
 
 
 def worker_for(repo, prepared, run):
     return WorkerSupervisor(repo, workload="classical", classical_input=(prepared, run),
-                            heartbeat_seconds=0.2, sample_seconds=0.1, poll_seconds=0.05)
+                            limits=run.limits, heartbeat_seconds=0.2, sample_seconds=0.1, poll_seconds=0.05)
 
 
 def test_real_local_tracking_and_durable_diagnostics(tmp_path):
-    repo, prepared, run, job = prepared_fixture(tmp_path, TaskType.REGRESSION)
+    repo, prepared, run, job = prepared_fixture(tmp_path, TaskType.REGRESSION, _FAST_RUN)
     worker = worker_for(repo, prepared, run)
     assert worker.run_once().state == "completed"
     results = JobRepository(repo.path).read_published_results(job.job_id)
@@ -43,7 +45,7 @@ def test_real_local_tracking_and_durable_diagnostics(tmp_path):
 
 def test_tracking_failure_cannot_complete_or_publish(tmp_path, monkeypatch):
     from ml.tracking import mlflow_store
-    repo, prepared, run, job = prepared_fixture(tmp_path, TaskType.REGRESSION)
+    repo, prepared, run, job = prepared_fixture(tmp_path, TaskType.REGRESSION, _FAST_RUN)
     monkeypatch.setattr(mlflow_store, "track_attempt", lambda *a, **k: (_ for _ in ()).throw(OSError("disk full")))
     worker = worker_for(repo, prepared, run)
     assert worker.run_once().state == "failed"
@@ -54,7 +56,7 @@ def test_tracking_failure_cannot_complete_or_publish(tmp_path, monkeypatch):
 
 def test_disk_write_failure_cannot_publish(tmp_path, monkeypatch):
     from ml.tracking import publication
-    repo, prepared, run, job = prepared_fixture(tmp_path, TaskType.REGRESSION)
+    repo, prepared, run, job = prepared_fixture(tmp_path, TaskType.REGRESSION, _FAST_RUN)
     monkeypatch.setattr(publication, "_write", lambda *a, **k: (_ for _ in ()).throw(OSError("disk full")))
     assert worker_for(repo, prepared, run).run_once().state == "failed"
     with repo._connection() as db:
@@ -62,7 +64,7 @@ def test_disk_write_failure_cannot_publish(tmp_path, monkeypatch):
 
 
 def test_tampered_private_bundle_is_never_read(tmp_path):
-    repo, prepared, run, job = prepared_fixture(tmp_path, TaskType.REGRESSION)
+    repo, prepared, run, job = prepared_fixture(tmp_path, TaskType.REGRESSION, _FAST_RUN)
     assert worker_for(repo, prepared, run).run_once().state == "completed"
     with repo._connection() as db:
         path = Path(db.execute("SELECT bundle_path FROM candidates WHERE job_id=? LIMIT 1", (job.job_id,)).fetchone()[0])
@@ -73,7 +75,7 @@ def test_tampered_private_bundle_is_never_read(tmp_path):
 
 def test_database_failure_rolls_back_candidates_and_identifies_orphans(tmp_path):
     from ml.tracking.reconcile import reconcile_orphans
-    repo, prepared, run, job = prepared_fixture(tmp_path, TaskType.REGRESSION)
+    repo, prepared, run, job = prepared_fixture(tmp_path, TaskType.REGRESSION, _FAST_RUN)
     with repo._connection() as db:
         db.execute("CREATE TRIGGER inject_failure BEFORE INSERT ON candidates BEGIN SELECT RAISE(ABORT, 'disk error'); END")
     worker = worker_for(repo, prepared, run)
@@ -95,7 +97,7 @@ def test_database_failure_rolls_back_candidates_and_identifies_orphans(tmp_path)
 def test_cancel_during_publication_wins_before_database_commit(tmp_path, monkeypatch):
     from ml.tracking import publication
     from ml.tracking.reconcile import reconcile_orphans
-    repo, prepared, run, job = prepared_fixture(tmp_path, TaskType.REGRESSION)
+    repo, prepared, run, job = prepared_fixture(tmp_path, TaskType.REGRESSION, _FAST_RUN)
     original = publication.stage_attempt
     def stage_then_cancel(*args, **kwargs):
         result = original(*args, **kwargs)

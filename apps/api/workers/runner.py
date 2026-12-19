@@ -29,7 +29,7 @@ def main(argv: list[str] | None = None) -> int:
                 if args.once:
                     return 0 if result is None or result.state == "completed" else 1
                 if result is None:
-                    sleep(2)
+                    sleep(0.2)
     except KeyboardInterrupt:
         logging.getLogger(__name__).info("Worker stopped")
         return 130

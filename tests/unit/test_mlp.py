@@ -420,3 +420,61 @@ def test_train_mlp_scoped_compute_threads():
         train_mlp(model, loader, compute_threads=0, max_epochs=1)
     with pytest.raises(ValueError, match="compute_threads"):
         train_mlp(model, loader, compute_threads=-2, max_epochs=1)
+
+
+@pytest.mark.parametrize("task", [TaskType.BINARY_CLASSIFICATION, TaskType.REGRESSION])
+def test_train_mlp_fast_path_matches_standard_dataloader_exactly(task):
+    from torch.utils.data import DataLoader, Dataset
+
+    class _FallbackDataset(Dataset):
+        def __init__(self, inner):
+            self._inner = inner
+
+        def __len__(self):
+            return len(self._inner)
+
+        def __getitem__(self, idx):
+            return self._inner[idx]
+
+    rng = np.random.default_rng(123)
+    x_train = rng.normal(size=(53, 6)).astype(np.float32)
+    x_val = rng.normal(size=(19, 6)).astype(np.float32)
+    if task == TaskType.BINARY_CLASSIFICATION:
+        y_train = (x_train[:, 0] > 0).astype(np.float32)
+        y_val = (x_val[:, 0] > 0).astype(np.float32)
+    else:
+        y_train = (2.0 * x_train[:, 0] - x_train[:, 1]).astype(np.float32)
+        y_val = (2.0 * x_val[:, 0] - x_val[:, 1]).astype(np.float32)
+
+    fast_train = create_dataloader(x_train, y_train, batch_size=16, shuffle=True, seed=77)
+    fast_val = create_dataloader(x_val, y_val, batch_size=16, shuffle=False)
+
+    std_gen = torch.Generator().manual_seed(77)
+    std_train = DataLoader(
+        _FallbackDataset(ArrayDataset(x_train, y_train)),
+        batch_size=16,
+        shuffle=True,
+        num_workers=0,
+        generator=std_gen,
+    )
+    std_val = DataLoader(
+        _FallbackDataset(ArrayDataset(x_val, y_val)),
+        batch_size=16,
+        shuffle=False,
+        num_workers=0,
+    )
+
+    m_fast = make_mlp(in_features=6, hidden_dims=(16, 8), task=task, seed=42)
+    m_std = make_mlp(in_features=6, hidden_dims=(16, 8), task=task, seed=42)
+    res_fast = train_mlp(m_fast, fast_train, fast_val, max_epochs=6, patience=4)
+    res_std = train_mlp(m_std, std_train, std_val, max_epochs=6, patience=4)
+
+    assert res_fast.best_epoch == res_std.best_epoch
+    assert res_fast.stop_reason == res_std.stop_reason
+    assert res_fast.epochs_trained == res_std.epochs_trained
+    assert np.isclose(res_fast.best_loss, res_std.best_loss, rtol=1e-6, atol=1e-6)
+    for ep_f, ep_s in zip(res_fast.history, res_std.history):
+        assert np.isclose(ep_f.train_loss, ep_s.train_loss, rtol=1e-6, atol=1e-6)
+        assert np.isclose(ep_f.val_loss, ep_s.val_loss, rtol=1e-6, atol=1e-6)
+    for key in res_fast.best_state_dict:
+        assert torch.allclose(res_fast.best_state_dict[key], res_std.best_state_dict[key], rtol=1e-6, atol=1e-6)

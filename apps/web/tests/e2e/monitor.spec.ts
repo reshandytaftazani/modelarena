@@ -1,160 +1,41 @@
 import { test, expect } from "@playwright/test";
-import { spawn, ChildProcess, execSync } from "child_process";
+import { spawn, ChildProcess } from "child_process";
 import * as fs from "fs";
 import * as path from "path";
 import * as os from "os";
-import * as net from "net";
 import { fileURLToPath } from "url";
+import {
+  ApiServerHandle,
+  cleanupTempDir,
+  generate100RowRegressionCsv,
+  startApiServer,
+  stopProcessTree,
+} from "./helpers";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-function getFreePort(): Promise<number> {
-  return new Promise((resolve) => {
-    const srv = net.createServer();
-    srv.listen(0, "127.0.0.1", () => {
-      const port = (srv.address() as net.AddressInfo).port;
-      srv.close(() => resolve(port));
-    });
-  });
-}
-
-function generate100RowRegressionCsv(): string {
-  const lines = ["x,target"];
-  for (let i = 0; i < 100; i++) {
-    lines.push(`${i},${i * 2}`);
-  }
-  return lines.join("\n") + "\n";
-}
-
-let apiProcess: ChildProcess | null = null;
+let server: ApiServerHandle | null = null;
 let workerProcess: ChildProcess | null = null;
-let apiPort: number = 0;
 let apiBaseUrl: string = "";
 let sessionToken: string = "";
 let tempModelArenaHome: string = "";
 
 test.beforeAll(async () => {
   test.setTimeout(60000);
-
-  // Set MODELARENA_HOME to a temporary directory under %TEMP%
-  tempModelArenaHome = fs.mkdtempSync(
-    path.join(os.tmpdir(), "modelarena-e2e-monitor-temp-"),
-  );
-  console.log("E2E MODELARENA_HOME:", tempModelArenaHome);
-
-  apiPort = await getFreePort();
-  apiBaseUrl = `http://127.0.0.1:${apiPort}`;
-
-  const repoRoot = path.resolve(__dirname, "../../../../");
-
-  // Start API server
-  apiProcess = spawn(
-    "uv",
-    [
-      "run",
-      "--locked",
-      "--no-sync",
-      "python",
-      "-m",
-      "apps.api.server",
-      "--port",
-      String(apiPort),
-      "--ui-origin",
-      "http://localhost:5173",
-      "--ui-origin",
-      "http://127.0.0.1:5173",
-    ],
-    {
-      cwd: repoRoot,
-      env: {
-        ...process.env,
-        MODELARENA_HOME: tempModelArenaHome,
-      },
-      stdio: ["pipe", "pipe", "pipe"],
-    },
-  );
-
-  let tokenFound = false;
-  apiProcess.stdout?.on("data", (chunk: Buffer) => {
-    const text = chunk.toString();
-    const match = text.match(/Session token:\s*([A-Za-z0-9_-]+)/);
-    if (match) {
-      sessionToken = match[1];
-      tokenFound = true;
-    }
-  });
-
-  apiProcess.stderr?.on("data", (chunk: Buffer) => {
-    const msg = chunk.toString();
-    if (!msg.includes("INFO:")) {
-      console.error("API stderr:", msg);
-    }
-  });
-
-  const start = Date.now();
-  while (!tokenFound && Date.now() - start < 35000) {
-    await new Promise((r) => setTimeout(r, 100));
-  }
-
-  if (!sessionToken) {
-    throw new Error("Failed to capture session token from backend server.");
-  }
-
-  let ready = false;
-  const readyStart = Date.now();
-  while (!ready && Date.now() - readyStart < 25000) {
-    try {
-      const res = await fetch(`${apiBaseUrl}/health`, {
-        headers: { "X-ModelArena-Token": sessionToken },
-      });
-      if (res.status === 200) {
-        ready = true;
-        break;
-      }
-    } catch {
-      // wait for server
-    }
-    await new Promise((r) => setTimeout(r, 150));
-  }
-
-  if (!ready) {
-    throw new Error("API server did not respond within 25 seconds.");
-  }
-  console.log("API server running in", tempModelArenaHome);
+  server = await startApiServer("modelarena-e2e-monitor-");
+  apiBaseUrl = server.baseUrl;
+  sessionToken = server.token;
+  tempModelArenaHome = server.homeDir;
 });
 
 test.afterAll(async () => {
-  if (workerProcess && workerProcess.pid) {
-    try {
-      if (process.platform === "win32") {
-        execSync(`taskkill /pid ${workerProcess.pid} /T /F`);
-      } else {
-        workerProcess.kill("SIGKILL");
-      }
-    } catch {
-      // Already stopped
-    }
-  }
-
-  if (apiProcess && apiProcess.pid) {
-    try {
-      if (process.platform === "win32") {
-        execSync(`taskkill /pid ${apiProcess.pid} /T /F`);
-      } else {
-        apiProcess.kill("SIGKILL");
-      }
-    } catch {
-      // Already stopped
-    }
-  }
-
-  if (tempModelArenaHome && fs.existsSync(tempModelArenaHome)) {
-    try {
-      fs.rmSync(tempModelArenaHome, { recursive: true, force: true });
-    } catch {
-      // Ignore cleanup error
-    }
+  stopProcessTree(workerProcess);
+  workerProcess = null;
+  if (server) {
+    stopProcessTree(server.process);
+    cleanupTempDir(server.homeDir);
+    server = null;
   }
 });
 
@@ -753,7 +634,7 @@ test.describe("D23b: Real Worker Monitoring", () => {
     // Start REAL worker in the same MODELARENA_HOME
     workerProcess = spawn(
       "uv",
-      ["run", "--locked", "python", "-m", "apps.api.workers.runner"],
+      ["run", "--locked", "--no-sync", "python", "-m", "apps.api.workers.runner"],
       {
         cwd: repoRoot,
         env: {

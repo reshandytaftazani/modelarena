@@ -36,7 +36,9 @@ class MLP(nn.Module):
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         if x.device.type != "cpu":
             raise ValueError("MLP only supports CPU tensors")
-        return self.net(x.to(dtype=torch.float32))
+        if x.dtype is not torch.float32:
+            x = x.to(dtype=torch.float32)
+        return self.net(x)
 
 
 def make_mlp(
@@ -143,9 +145,13 @@ def create_optimizer(
     lr: float = 1e-3,
     weight_decay: float = 0.0,
 ) -> torch.optim.Adam:
-    """Adam optimizer with standard defaults (lr=1e-3)."""
+    """Adam optimizer with standard defaults (lr=1e-3); uses fused CPU kernel when available."""
     if lr <= 0:
         raise ValueError("lr must be positive")
     if weight_decay < 0:
         raise ValueError("weight_decay must be non-negative")
-    return torch.optim.Adam(model.parameters(), lr=lr, weight_decay=weight_decay)
+    params = list(model.parameters())
+    try:
+        return torch.optim.Adam(params, lr=lr, weight_decay=weight_decay, fused=True)
+    except (RuntimeError, TypeError):
+        return torch.optim.Adam(params, lr=lr, weight_decay=weight_decay)

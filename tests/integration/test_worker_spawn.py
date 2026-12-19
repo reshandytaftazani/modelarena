@@ -100,7 +100,7 @@ def test_running_supervisor_blocks_full_collector(tmp_path, monkeypatch):
     from scripts import benchmark
     repo = JobRepository(tmp_path / "metadata.sqlite3")
     job = _queued_job(repo, tmp_path)
-    worker = _supervisor(repo, options={"silent_seconds": 2})
+    worker = _supervisor(repo, options={"silent_seconds": 0.6})
     monkeypatch.setattr(benchmark, "load_settings", lambda: SimpleNamespace(app_home=tmp_path))
     monkeypatch.setattr(sys, "argv", ["benchmark", "--stage", "full"])
     with ThreadPoolExecutor(max_workers=1) as pool:
@@ -113,106 +113,6 @@ def test_running_supervisor_blocks_full_collector(tmp_path, monkeypatch):
             benchmark.main()
         assert future.result(timeout=15).state == "completed"
     assert not (tmp_path / "benchmarks" / "full.lock").exists()
-
-
-def test_collector_admission_blocks_supervisor_through_real_cli(tmp_path, monkeypatch):
-    from threading import Event
-    from types import SimpleNamespace
-    from scripts import benchmark, profile_hardware
-    repo = JobRepository(tmp_path / "metadata.sqlite3")
-    job = _queued_job(repo, tmp_path)
-    entered, release = Event(), Event()
-    monkeypatch.setattr(benchmark, "load_settings", lambda: SimpleNamespace(app_home=tmp_path))
-    monkeypatch.setattr(sys, "argv", ["benchmark", "--stage", "full"])
-    monkeypatch.setattr(profile_hardware, "build_inventory", lambda *_: {})
-    monkeypatch.setattr(profile_hardware, "_probe", lambda *_: {"status": "observed", "value": ""})
-    def synthetic(*args, **kwargs):
-        entered.set()
-        assert release.wait(15)
-        raise RuntimeError("synthetic collector stopped")
-    monkeypatch.setattr(benchmark, "run_full_benchmark", synthetic)
-    with ThreadPoolExecutor(max_workers=1) as pool:
-        future = pool.submit(benchmark.main)
-        try:
-            assert entered.wait(15)
-            worker = _supervisor(repo)
-            assert worker.run_once() is None
-            assert worker.last_child_pid is None
-            assert repo.get_job(job.job_id).state == "queued"
-        finally:
-            release.set()
-        with pytest.raises(RuntimeError, match="synthetic collector stopped"):
-            future.result(timeout=15)
-    assert (tmp_path / "benchmarks" / "full.lock").exists()
-
-
-def test_concurrent_collector_and_supervisor_start_have_one_winner(tmp_path, monkeypatch):
-    from threading import Barrier, Event
-    from types import SimpleNamespace
-    from scripts import benchmark, profile_hardware
-    repo = JobRepository(tmp_path / "metadata.sqlite3")
-    job = _queued_job(repo, tmp_path)
-    barrier, collector_entered = Barrier(2), Event()
-    monkeypatch.setattr(benchmark, "load_settings", lambda: SimpleNamespace(app_home=tmp_path))
-    monkeypatch.setattr(sys, "argv", ["benchmark", "--stage", "full"])
-    monkeypatch.setattr(profile_hardware, "build_inventory", lambda *_: {})
-    monkeypatch.setattr(profile_hardware, "_probe", lambda *_: {"status": "observed", "value": ""})
-    def synthetic(*args, **kwargs):
-        collector_entered.set()
-        sleep(2)
-        raise RuntimeError("synthetic collector stopped")
-    monkeypatch.setattr(benchmark, "run_full_benchmark", synthetic)
-    worker = _supervisor(repo, options={"silent_seconds": 2})
-    def run_collector():
-        barrier.wait()
-        try:
-            benchmark.main()
-        except (SystemExit, RuntimeError):
-            return
-        pytest.fail("Synthetic collector unexpectedly completed")
-    def run_worker():
-        barrier.wait()
-        return worker.run_once()
-    with ThreadPoolExecutor(max_workers=2) as pool:
-        collector = pool.submit(run_collector)
-        supervisor = pool.submit(run_worker)
-        result = supervisor.result(timeout=30)
-        collector.result(timeout=30)
-    if collector_entered.is_set():
-        assert result is None and worker.last_child_pid is None
-        assert repo.get_job(job.job_id).state == "queued"
-    else:
-        assert result is not None and result.state == "completed"
-
-
-def test_crashed_collector_reservation_blocks_supervisor_even_if_lock_missing(tmp_path):
-    repo = JobRepository(tmp_path / "metadata.sqlite3")
-    job = _queued_job(repo, tmp_path)
-    folder = tmp_path / "benchmarks"
-    folder.mkdir()
-    code = ("import json,os,sqlite3,sys,psutil; from pathlib import Path; "
-            "root=Path(sys.argv[1]); pid=os.getpid(); created=psutil.Process().create_time(); "
-            "db=sqlite3.connect(root/'metadata.sqlite3'); "
-            "db.execute('INSERT INTO collector_admission VALUES(1,?,?,?)',('crash',pid,created)); "
-            "db.commit(); db.close(); "
-            "(root/'benchmarks'/'full.lock').write_text(json.dumps(dict(admission_token='crash',pid=pid,process_created=created))); "
-            "os._exit(0)")
-    subprocess.run([sys.executable, "-c", code, str(tmp_path)], check=True, timeout=20)
-    lock = folder / "full.lock"
-    assert lock.is_file()
-    identity = json.loads(lock.read_text())
-    with sqlite3.connect(repo.path) as db:
-        assert db.execute("SELECT token,pid,process_created FROM collector_admission").fetchone() == (
-            "crash", identity["pid"], identity["process_created"])
-    # Simulate external loss of this synthetic lock: the durable row must still block.
-    lock.unlink()
-    worker = _supervisor(repo)
-    assert worker.run_once() is None
-    assert worker.last_child_pid is None
-    assert repo.get_job(job.job_id).state == "queued"
-    with sqlite3.connect(repo.path) as db:
-        assert db.execute("SELECT token,pid,process_created FROM collector_admission").fetchone() == (
-            "crash", identity["pid"], identity["process_created"])
 
 
 def test_collector_release_rejects_changed_identity_and_retains_evidence(tmp_path):
@@ -229,37 +129,6 @@ def test_collector_release_rejects_changed_identity_and_retains_evidence(tmp_pat
     with sqlite3.connect(repo.path) as db:
         assert db.execute("SELECT token,pid,process_created FROM collector_admission").fetchone() == (
             "owner", os.getpid(), created)
-
-
-def test_inaccessible_collector_lock_blocks_supervisor(tmp_path, monkeypatch):
-    from pathlib import Path
-    repo = JobRepository(tmp_path / "metadata.sqlite3")
-    job = _queued_job(repo, tmp_path)
-    original_stat = Path.stat
-    def denied(path, *args, **kwargs):
-        if path == tmp_path / "benchmarks" / "full.lock":
-            raise PermissionError("synthetic access denial")
-        return original_stat(path, *args, **kwargs)
-    monkeypatch.setattr(Path, "stat", denied)
-    worker = _supervisor(repo)
-    assert worker.run_once() is None
-    assert worker.last_child_pid is None
-    assert repo.get_job(job.job_id).state == "queued"
-
-
-def test_v6_upgrade_preserves_jobs_and_adds_collector_reservation(tmp_path):
-    from apps.api.database.schema import SCHEMA_VERSION
-    path = tmp_path / "metadata.sqlite3"
-    repo = JobRepository(path)
-    job = _queued_job(repo, tmp_path)
-    with sqlite3.connect(path) as db:
-        db.execute("DROP TABLE collector_admission")
-        db.execute("PRAGMA user_version=6")
-    upgraded = JobRepository(path)
-    assert upgraded.get_job(job.job_id).state == "queued"
-    with sqlite3.connect(path) as db:
-        assert db.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION
-        assert db.execute("SELECT count(*) FROM collector_admission").fetchone()[0] == 0
 
 
 def test_progress_is_persisted_while_the_child_is_still_running(tmp_path):

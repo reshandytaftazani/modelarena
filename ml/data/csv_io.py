@@ -12,6 +12,7 @@ import hashlib
 import io
 import json
 import os
+import re
 import stat
 import sys
 from collections.abc import Iterator
@@ -20,6 +21,8 @@ from pathlib import Path
 
 from ml.contracts import ResourceLimits
 from ml.data.validation import CsvValidationError
+
+_CONTROL_RE = re.compile(r"[\x00-\x08\x0b-\x1f\x7f]")
 
 
 @dataclass(frozen=True, slots=True)
@@ -66,21 +69,97 @@ class _BoundedSource(io.RawIOBase):
 
 def _checked_lines(text: io.TextIOWrapper, limits: ResourceLimits) -> Iterator[str]:
     # csv.reader(strict=True) alone accepts quotes embedded in unquoted fields.
+    max_cell = limits.max_cell_bytes
+    max_record = limits.preprocessing_bytes // 3
+    max_cols = limits.max_columns
     state = "start"
     columns, cell_bytes, record_bytes = 1, 0, 0
     parts: list[str] = []
-    for chunk in iter(lambda: text.read(4096), ""):
+    for chunk in iter(lambda: text.read(65536), ""):
+        if _CONTROL_RE.search(chunk) is not None:
+            raise CsvValidationError("binary_input", "CSV contains unsupported control characters.")
+        if state in ("start", "unquoted") and '"' not in chunk:
+            lines = chunk.split("\n")
+            if len(lines) > 1:
+                if parts:
+                    first = "".join(parts) + lines[0]
+                    parts.clear()
+                else:
+                    first = lines[0]
+                lines[0] = first
+                # Validate and yield all complete unquoted lines via C fast-path.
+                for line in lines[:-1]:
+                    line_bytes = len(line) + 1 if line.isascii() else len(line.encode("utf-8")) + 1
+                    if line_bytes > max_record:
+                        raise CsvValidationError("parsed_memory_limit", "Parsed CSV exceeds the memory budget.")
+                    if line.count(",") + 1 > max_cols:
+                        raise CsvValidationError("too_many_columns", "CSV exceeds the column limit.")
+                    if line_bytes - 1 > max_cell:
+                        for cell in line.split(","):
+                            c_len = len(cell) if cell.isascii() else len(cell.encode("utf-8"))
+                            if c_len > max_cell:
+                                raise CsvValidationError("cell_too_large", "CSV exceeds the cell byte limit.")
+                    yield line + "\n"
+                tail = lines[-1]
+                columns, cell_bytes, record_bytes = 1, 0, 0
+                state = "start"
+                if tail:
+                    tail_bytes = len(tail) if tail.isascii() else len(tail.encode("utf-8"))
+                    if tail_bytes > max_record:
+                        raise CsvValidationError("parsed_memory_limit", "Parsed CSV exceeds the memory budget.")
+                    columns = tail.count(",") + 1
+                    if columns > max_cols:
+                        raise CsvValidationError("too_many_columns", "CSV exceeds the column limit.")
+                    if tail_bytes > max_cell:
+                        for cell in tail.split(","):
+                            c_len = len(cell) if cell.isascii() else len(cell.encode("utf-8"))
+                            if c_len > max_cell:
+                                raise CsvValidationError("cell_too_large", "CSV exceeds the cell byte limit.")
+                    last_comma = tail.rfind(",")
+                    last_part = tail[last_comma + 1:] if last_comma >= 0 else tail
+                    cell_bytes = len(last_part) if last_part.isascii() else len(last_part.encode("utf-8"))
+                    record_bytes = tail_bytes
+                    state = "start" if last_part == "" else "unquoted"
+                    parts.append(tail)
+                continue
+            # Single partial unquoted chunk with no newline yet: check bounds and carry.
+            c_bytes = len(chunk) if chunk.isascii() else len(chunk.encode("utf-8"))
+            record_bytes += c_bytes
+            if record_bytes > max_record:
+                raise CsvValidationError("parsed_memory_limit", "Parsed CSV exceeds the memory budget.")
+            commas = chunk.count(",")
+            if commas:
+                columns += commas
+                if columns > max_cols:
+                    raise CsvValidationError("too_many_columns", "CSV exceeds the column limit.")
+                segs = chunk.split(",")
+                first_seg = segs[0]
+                if cell_bytes + (len(first_seg) if first_seg.isascii() else len(first_seg.encode("utf-8"))) > max_cell:
+                    raise CsvValidationError("cell_too_large", "CSV exceeds the cell byte limit.")
+                for mid in segs[1:-1]:
+                    if (len(mid) if mid.isascii() else len(mid.encode("utf-8"))) > max_cell:
+                        raise CsvValidationError("cell_too_large", "CSV exceeds the cell byte limit.")
+                last_seg = segs[-1]
+                cell_bytes = len(last_seg) if last_seg.isascii() else len(last_seg.encode("utf-8"))
+                if cell_bytes > max_cell:
+                    raise CsvValidationError("cell_too_large", "CSV exceeds the cell byte limit.")
+                state = "start" if last_seg == "" else "unquoted"
+            else:
+                cell_bytes += c_bytes
+                if cell_bytes > max_cell:
+                    raise CsvValidationError("cell_too_large", "CSV exceeds the cell byte limit.")
+                state = "unquoted"
+            parts.append(chunk)
+            continue
+
         start = 0
         for index, char in enumerate(chunk):
-            if ord(char) < 32 and char not in "\t\n":
-                raise CsvValidationError("binary_input", "CSV contains unsupported control characters.")
-            if ord(char) == 127:
-                raise CsvValidationError("binary_input", "CSV contains unsupported control characters.")
+            char_bytes = 1 if ord(char) < 128 else len(char.encode("utf-8"))
             if state == "quoted":
                 if char == '"':
                     state = "closed"
                 else:
-                    cell_bytes += len(char.encode("utf-8"))
+                    cell_bytes += char_bytes
             elif state == "closed":
                 if char == '"':
                     state = "quoted"
@@ -97,17 +176,17 @@ def _checked_lines(text: io.TextIOWrapper, limits: ResourceLimits) -> Iterator[s
                 state = "start"
             else:
                 state = "unquoted"
-                cell_bytes += len(char.encode("utf-8"))
-            record_bytes += len(char.encode("utf-8"))
-            if cell_bytes > limits.max_cell_bytes:
+                cell_bytes += char_bytes
+            record_bytes += char_bytes
+            if cell_bytes > max_cell:
                 raise CsvValidationError("cell_too_large", "CSV exceeds the cell byte limit.")
-            if record_bytes * 3 > limits.preprocessing_bytes:
+            if record_bytes > max_record:
                 raise CsvValidationError("parsed_memory_limit", "Parsed CSV exceeds the memory budget.")
             if state == "start":
                 cell_bytes = 0
                 if char == ",":
                     columns += 1
-                    if columns > limits.max_columns:
+                    if columns > max_cols:
                         raise CsvValidationError("too_many_columns", "CSV exceeds the column limit.")
                 elif char == "\n":
                     columns, record_bytes = 1, 0
@@ -161,18 +240,25 @@ def validate_csv(
                 canonical = hashlib.sha256(b"modelarena-csv-v1\n")
                 rows: list[tuple[str, ...]] = []
                 memory_bytes = 0
+                max_cell_bytes = limits.max_cell_bytes
+                safe_cell_chars = max_cell_bytes // 4
+                max_mem = limits.preprocessing_bytes
+                dumps = json.dumps
+                getsizeof = sys.getsizeof
+                canonical_update = canonical.update
 
                 def record(values: tuple[str, ...]) -> None:
                     nonlocal memory_bytes
-                    if any(len(cell.encode("utf-8")) > limits.max_cell_bytes for cell in values):
-                        raise CsvValidationError("cell_too_large", "CSV exceeds the cell byte limit.")
+                    for cell in values:
+                        if len(cell) > safe_cell_chars and len(cell.encode("utf-8")) > max_cell_bytes:
+                            raise CsvValidationError("cell_too_large", "CSV exceeds the cell byte limit.")
                     # Conservative allowance for tuple/list growth and canonical encoding.
-                    memory_bytes += 3 * (sys.getsizeof(values) + 16
-                                         + sum(sys.getsizeof(cell) for cell in values))
-                    if memory_bytes > limits.preprocessing_bytes:
+                    memory_bytes += 3 * (getsizeof(values) + 16
+                                         + sum(getsizeof(cell) for cell in values))
+                    if memory_bytes > max_mem:
                         raise CsvValidationError("parsed_memory_limit", "Parsed CSV exceeds the memory budget.")
-                    canonical.update(json.dumps(values, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
-                    canonical.update(b"\n")
+                    canonical_update(dumps(values, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
+                    canonical_update(b"\n")
 
                 record(columns)
                 for row in reader:
