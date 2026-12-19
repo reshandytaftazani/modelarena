@@ -10,7 +10,6 @@ import psutil
 import pytest
 
 from apps.api.database.repository import ConflictError, JobRepository, WorkerIdentity
-from apps.api.workers.supervisor import WorkerSupervisor
 from apps.api.workers import monitor
 from test_worker_spawn import _queued_job, _supervisor
 
@@ -204,7 +203,7 @@ def test_successful_or_running_cv_cannot_be_retried(tmp_path):
 
 def test_keyboard_interrupt_joins_child_and_preserves_waiting_queue(tmp_path, monkeypatch):
     repo = JobRepository(tmp_path / "jobs.sqlite3")
-    job = _queued_job(repo, tmp_path, "first")
+    _queued_job(repo, tmp_path, "first")
     waiting = _queued_job(repo, tmp_path, "waiting")
     worker = _supervisor(repo, options={"silent_seconds": 60})
 
@@ -333,7 +332,7 @@ def test_spawn_registration_crash_gap_fails_closed(tmp_path):
 
 def test_cancel_arriving_after_result_before_commit_discards_result(tmp_path, monkeypatch):
     repo = JobRepository(tmp_path / "jobs.sqlite3")
-    job = _queued_job(repo, tmp_path)
+    _queued_job(repo, tmp_path)
     worker = _supervisor(repo)
     publish = worker._publish
 
@@ -348,7 +347,7 @@ def test_cancel_arriving_after_result_before_commit_discards_result(tmp_path, mo
 
 def test_failed_child_identity_observation_never_releases_a_live_child(tmp_path, monkeypatch):
     repo = JobRepository(tmp_path / "jobs.sqlite3")
-    job = _queued_job(repo, tmp_path)
+    _queued_job(repo, tmp_path)
     worker = _supervisor(repo, options={"silent_seconds": 60})
     real_creation_time = monitor.process_creation_time
 

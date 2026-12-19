@@ -4,7 +4,6 @@ from concurrent.futures import ThreadPoolExecutor
 from threading import Barrier
 from uuid import uuid4
 
-import pytest
 from fastapi.testclient import TestClient
 
 from apps.api.database.repository import JobRepository, _now

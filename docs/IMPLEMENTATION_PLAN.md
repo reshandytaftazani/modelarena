@@ -1,11 +1,11 @@
 # ModelArena Implementation Plan
 
-> **CURRENT STATUS — 2026-12-19 (G4 PASS — LOCAL RELEASE VERIFIED & OPTIMIZED)**
-> - **Gate G4: PASS (2026-12-19).** All P0 requirements (P0.1–P0.13) and Definition of Done criteria in `docs/PROJECT_SPEC.md` are complete and verified on Windows CPU. Following post-G4 cleanup, performance optimization, and redundant-test consolidation: **`711` backend `pytest` passed** (`9m32s`, `0` skips), frontend build passed (`84.58 kB` initial JS chunk), **`49` Playwright E2E passed** (`3.2m`, `0` skips), both real demos passed with identical scores (`breast-cancer` `28.5s`, `california-housing` `110.2s` / `1.85x` faster), alongside the 27-trial Light G3 CPU benchmark, 5-minute 3-terminal Windows live check, offline ZIPs, and Git hygiene verification.
-> - **Decision (2026-12-19): Light G3 adopted; OS-level Host Admission retired.** Uncommitted G3-2 OS-admission work was safely archived on branch `archive/g3-admission` (`302593c`), and historical Day-21 admission docs/logs were moved to `docs/archive/` and `tests/legacy_admission/`.
-> - **Completed & accepted:** Days 1–28 (`G1`, `G2`, Light `G3`, `D26`, `D27`, `D28` / **G4 PASS**).
-> - **Resource defaults:** `T=4` compute threads and `4 GiB` child RSS soft cap remain conservatively labelled **provisional** per `scripts/benchmark_policy.py` (27-trial `L-G3b` observed peak RSS `396.65 MiB`, min avail RAM `7.70 GiB`, max API p95 `51.79 ms`; `D28a` 5-minute 3-terminal live check observed API p95 `16.92 ms`, UI p95 `3.93 ms`, min avail RAM `7.73 GiB`, peak worker tree RSS `785.55 MiB`).
-> - **Next up:** Local MVP release is complete. Optional P1/P2 backlog items below may begin only on owner request.
+> **CURRENT STATUS — 2026-12-20 (STAGE 1 `v0.1.x` COMPLETE — `V01X-1`, `V01X-2`, `V01X-3` VERIFIED)**
+> - **Verified Baseline (`main` @ `3422330` + Stage 1 `v0.1.x`):** All P0 requirements (P0.1–P0.13) and Stage 1 operational polish (`V01X-1` fast locked GitHub Actions CI, `V01X-2` optional 1-command loopback launcher `scripts/run_local.py`, `V01X-3` locked `ruff` `E9,F` + core-contract `mypy` gates) are complete and verified on Windows CPU (`uv lock --check`, `git diff --check`, `ruff check .`, `mypy` [8 source files], `392` unit tests passed [`0` skips], `233` targeted integration/parity tests passed [`0` skips], frontend production build passed [`84.58 kB` initial JS chunk], and live Windows 3-process startup/`Ctrl+C` teardown verified with `0` orphan processes and `0` stale `worker_presence`).
+> - **Decision (2026-12-19): Light G3 adopted; OS-level Host Admission retired.** Uncommitted G3-2 OS-admission work was archived on local branch `archive/g3-admission` (`302593c`), and retired admission hooks/shims were removed from `main`.
+> - **Completed & accepted:** Days 1–28 (`G1`, `G2`, Light `G3`, `D26`, `D27`, `D28` / **G4 PASS**) + Post-G4 performance optimization, redundant-test consolidation, and fast-path parity hardening (`3422330`) + Stage 1 `v0.1.x` (`V01X-1`, `V01X-2`, `V01X-3`).
+> - **Resource defaults:** `T=4` compute threads and `4 GiB` child RSS soft cap remain conservatively labelled **provisional** per `scripts/benchmark_policy.py` (27-trial `L-G3b` peak RSS `396.65 MiB`, min avail RAM `7.70 GiB`, max API p95 `51.79 ms`; `D28a` 5-min live check API p95 `16.92 ms`, UI p95 `3.93 ms`, min avail RAM `7.73 GiB`, peak worker tree RSS `785.55 MiB`).
+> - **Next up (strictly on owner request, one task ID at a time):** Start Stage 2 (`v0.2.0`) at **`P1.2`** (Validation-Only Permutation Feature Importance) in the **Post-G4 Ordered Execution Plan** below. Read the **Context Steering & Anti-Hallucination Guardrails** section before touching any code.
 
 *(Full historical plan and legacy Day 1–25 prompts are preserved in Git history, local branch `archive/g3-admission`, and local gitignored `docs/archive/`.)*
 
@@ -104,19 +104,115 @@ Work strictly in order, one task at a time.
 | 2026-11-08 | `D21-W` application worker decoupling | Application worker (`apps/api/workers/runner.py`) runs directly on Windows via local SQLite lease without OS-level host admission (`059f18d`). |
 | 2026-11-10 | `D25a-prep` contract | `candidate_digest` added to `GET /candidates/{id}`; bounded deterministic regression final residual sample (max 2,000 pairs) persisted in `results.json` and offline report. |
 | 2026-12-19 | **Light G3 adopted; OS-level Host Admission retired** | Owner stopped the Windows HKLM/ProgramData/DACL/boot-ceremony admission path (archived on branch `archive/g3-admission` at `302593c`, legacy tests moved to `tests/legacy_admission/`, legacy Day-21 docs moved to `docs/archive/`). `scripts/benchmark.py` and `JobRepository` collector locks use local SQLite + file locking. Single-command `pytest` restored. Straight execution path: `L-G3` → `D26` → `D27` → `D28 (G4)`. |
+| 2026-12-19 | **Post-G4 performance optimization, test consolidation & parity hardening (`3422330`)** | Removed retired OS-admission hooks and dead `apps/web/lib/` shims; optimized CSV/validation/`FoldPreprocessor`/`workflow`/batched MLflow WAL/PyTorch CPU MLP/supervisor IPC/Vite chunks (`1.85x` faster California Housing demo, `8.3x` smaller initial JS bundle, `-44%` pytest runtime); added 5 permanent fast-path parity tests (`test_preprocessing.py`, `test_mlp.py`, `test_csv_io.py`, `test_api.py`). |
+| 2026-12-20 | **Post-G4 Professionalization Plan locked (`v0.1.x` → `v0.2.0` → `v1.0.0`)** | Ordered post-G4 execution plan and anti-hallucination context-steering guardrails persisted in `docs/IMPLEMENTATION_PLAN.md` so any future session or agent continues from the exact verified baseline without scope drift. |
 
-## P1 / P2 Backlog & Extensibility Roadmap (Post-G4)
+---
 
-ModelArena's architecture is intentionally modular so post-MVP features can be added incrementally without weakening any P0 leakage or reproducibility invariant:
+## Post-G4 Context Steering & Anti-Hallucination Guardrails
 
-| Phase | Planned Capability | Primary Extension Point |
-|---|---|---|
-| **P1.1** | Nested `RandomizedSearchCV` (`<= 12` configs/model, strictly inner-fold) | `ml/models/classical.py` (typed search spaces) + `ml/training/cv.py` + `ml/contracts.py` (`RunConfig`) |
-| **P1.2** | Validation-only permutation feature importance | `ml/evaluation/` (outer-validation folds only, never holdout) + `apps/api/workers/execute.py` |
-| **P1.3** | Trusted local model export/import (versioned schema + SHA-256, no unsafe pickle) | `ml/training/refit.py` (`TrustedModel`) + `ml/tracking/manifest.py` + `apps/api/services/reports.py` |
-| **P1.4** | Additional classical/tabular model families & UCI Bank Marketing example | `ml/models/classical.py` (`classical_families` / `make_classical`) + `scripts/fetch_examples.py` |
-| **P1.5** | Optional speed levers (if owner approves contract changes) | `RandomForest n_jobs=T` (`ml/models/classical.py` + `ml/training/cv.py`) or warm reusable execution worker |
-| **P2.1** | Rule-based or optional local-LLM observed-metric explanation (no paid APIs) | New pure explanation module consuming persisted CV/finalization manifests only |
-| **P2.2** | Multiclass / grouped / temporal splitting protocols | `ml/contracts.py` (`TaskType`) + `ml/data/splits.py` + `ml/evaluation/metrics.py` + `apps/api/database/schema.py` (forward SQLite migration) |
+Read this section first in every new session or agent handoff before proposing or editing code.
 
-New frontend tabs and charts follow the feature-sliced pattern under `apps/web/src/features/` with `React.lazy` code splitting and shared E2E fixtures in `apps/web/tests/e2e/helpers.ts`.
+### 1. Verified Baseline Reality (Do NOT Hallucinate Missing Work)
+- **Already complete at `3422330`:** All 13 P0 requirements, 5 model families × 2 tasks, one-time holdout lock, offline HTML/JSON/SVG ZIP reports, confirmed cross-store deletion with minimal keyed scope-lock tombstone, Light G3 benchmark, both real demos (`breast-cancer`, `california-housing`), batched MLflow WAL tracking, PyTorch CPU MLP fast-path + exact `DataLoader` shuffle parity, `workflow.create_experiment` fast-path + `payload_sha256` parity, Vite `manualChunks` + `React.lazy`, and shared Playwright harness (`apps/web/tests/e2e/helpers.ts`).
+- **Do NOT re-audit or rebuild completed P0 tasks (`L-G3`, `D26`, `D27`, `D28`)** unless a fresh test run reveals a concrete regression.
+
+### 2. Hard Architectural Prohibitions (Never Violate Silently)
+- **Never reintroduce OS-level Host Admission** (`admission*.py`, HKLM/ProgramData/DACL/boot ceremony). ModelArena uses **Light G3** (local SQLite lease + file locking).
+- **Never weaken leakage isolation:** profiling, preprocessing (`FoldPreprocessor`), hyperparameter tuning (`P1.1`), permutation importance (`P1.2`), and MLP early stopping must NEVER access holdout rows or outer-validation labels during fitting.
+- **Never break fast-path parity:** any change to `ml/training/mlp_loop.py`, `apps/api/services/workflow.py`, `ml/data/csv_io.py`, or `ml/preprocessing/factory.py` must keep the fast-path parity tests passing with zero divergence (`test_mlp.py`, `test_api.py`, `test_csv_io.py`, `test_preprocessing.py`).
+- **Never add forbidden dependencies or unsafe patterns:** no paid AI/cloud SDKs, no Redis/Celery/Docker requirements, no GPU requirement, no untrusted `pickle`/`joblib` loading of user-supplied files, no user data/SQLite/artifacts committed to Git.
+- **Never change locked contracts without explicit owner sign-off in the Decision Log:** specifically `RandomForest n_jobs=1` (`P1.5`), `T=4 / 4 GiB` provisional policy, and existing `/api/v1` response schemas.
+
+### 3. Session Handoff Protocol (Mandatory for Any Agent)
+1. Run `git branch --show-current`, `git log -1 --oneline`, and `git status --short`.
+2. Pick **exactly ONE** unchecked task ID below that the owner requested (never batch multiple stages unasked).
+3. State **Task ID**, **Target files**, and **Acceptance test** before editing.
+4. Implement the smallest clean change (RED/GREEN behavioral tests).
+5. Run heavy test suites **sequentially** (never in parallel, respecting the 4 GiB free-RAM reserve) and report raw results honestly.
+6. Check off `[x]` on the completed task, update `CURRENT STATUS` at the top of this file, and append a dated entry in `docs/VALIDATION.md`.
+
+### 4. Code Quality & Independent Review Bar
+Every fresh-session review (mandatory for `P1.x`/`P2.x` tasks) audits both **correctness** and **code quality** with severity labels (`Blocker` / `Should Fix` / `Nit`):
+- **Safety & contracts:** zero holdout/outer-fold leakage, fast-path parity preserved, safe errors (no raw paths/user data), no unsafe deserialization or forbidden deps.
+- **Clarity & modularity:** cohesive small functions, clear names and type annotations, no dead code or copy-pasted logic across fast/slow paths.
+- **Minimalism & maintainability:** smallest clean diff matching existing module boundaries (`ml/` independent of FastAPI/React), no speculative abstractions or out-of-scope churn.
+- **Test quality:** behavioral assertions covering real edge/failure cases (not brittle mocks or tautologies), zero skips, deterministic seeds.
+
+---
+
+## Post-G4 Ordered Execution Plan (`v0.1.x` → `v0.2.0` → `v1.0.0`)
+
+Execute strictly **one task ID at a time** on owner request, in priority order unless the owner explicitly selects a different ID.
+
+### Stage 1 — `v0.1.x`: Operational Polish & Developer Experience
+
+- [x] **V01X-1 — GitHub Actions CI workflow (Fast & Locked):**
+  - **Goal:** Prevent accidental regressions on every push/PR automatically.
+  - **Target files:** `.github/workflows/ci.yml`, `README.md` (optional CI badge only after first green run).
+  - **Requirements:** Runs on push/PR to `main`; uses locked `uv sync --locked` & `npm --prefix apps/web ci`; executes `uv lock --check`, fast backend unit suite (`uv run --locked --no-sync pytest tests/unit -q`), `npm --prefix apps/web run build`, and `git diff --check`. CPU-only; no heavy E2E/demo timeouts inside fast CI.
+  - **Acceptance:** Workflow YAML valid, all CI commands verified locally with exit code `0`.
+
+- [x] **V01X-2 — Optional 1-Command Local Launcher (`scripts/run_local.py`):**
+  - **Goal:** Eliminate 3-terminal onboarding friction for local users while keeping the 3-process architecture intact.
+  - **Target files:** `scripts/run_local.py`, `tests/unit/test_run_local.py`, `README.md`.
+  - **Requirements:** Launches loopback API (`127.0.0.1`), local worker (`apps.api.workers.runner`), and Vite UI (`127.0.0.1`) as separate child processes; prints the session token clearly; cleanly terminates the entire owned process tree on `Ctrl+C` or child crash (Windows-safe, zero orphan processes); manual 3-terminal commands remain fully supported.
+  - **Acceptance:** `uv run --locked --no-sync pytest tests/unit/test_run_local.py -q` passes + live local startup/Ctrl+C teardown verified cleanly.
+
+- [x] **V01X-3 — Automated Lint & Static Type Gate:**
+  - **Goal:** Keep code style and type contracts consistent across contributors and agents without noisy mass rewrites.
+  - **Target files:** `pyproject.toml`, `.github/workflows/ci.yml` (plus minimal targeted fixes if needed).
+  - **Requirements:** Configure scoped `ruff` checks (bugs/unused imports/syntax hygiene) and optional static type checking (`pyright`/`mypy` on core contracts) aligned with existing code style; zero formatting churn across unrelated files.
+  - **Acceptance:** Configured lint/type commands pass cleanly on the repo and run inside CI.
+
+### Stage 2 — `v0.2.0`: High-Value ML Capabilities
+
+- [ ] **P1.2 — Validation-Only Permutation Feature Importance:**
+  - **Goal:** Explain which features drive each model's CV score honestly without touching holdout data.
+  - **Target files:** `ml/evaluation/importance.py`, `ml/contracts.py`, `apps/api/workers/execute.py`, `apps/api/services/reports.py`, `apps/web/src/features/inspection/`, `tests/unit/test_importance.py`, `tests/integration/test_importance_leakage.py`.
+  - **Requirements:** Computed exclusively on outer-validation folds using each fold's fitted pipeline/model (`PoisonHoldout`-verified zero holdout access); deterministic seed; bounded repeat count; persisted in candidate diagnostics, displayed in lazy-loaded `CandidateInspection`, and included in offline ZIP reports (zero external assets).
+  - **Acceptance:** Unit + leakage tests pass with `0` skips; verified in both binary classification and regression fixtures.
+
+- [ ] **P1.1 — Nested `RandomizedSearchCV` (`<= 12` Configs / Model):**
+  - **Goal:** Teach and execute leakage-free hyperparameter tuning inside each outer training fold.
+  - **Target files:** `ml/models/classical.py`, `ml/training/cv.py`, `ml/contracts.py`, `apps/api/schemas/`, `tests/integration/test_nested_tuning.py`.
+  - **Requirements:** Strictly inner-fold search inside each outer training fold (never outer validation or holdout); hard cap `<= 12` configurations per model family; typed closed parameter grids only (no arbitrary eval/code); best inner params + inner CV scores recorded in manifests and MLflow; opt-in via frozen `RunConfig` so default P0 fixed-baseline runs stay fast and deterministic.
+  - **Acceptance:** Nested tuning integration + leakage + determinism tests pass with `0` skips.
+
+- [ ] **P1.3 — Trusted Local Model Export / Import (No Unsafe Pickle):**
+  - **Goal:** Let users take their finalized model out of ModelArena safely for local reuse.
+  - **Target files:** `ml/training/refit.py`, `ml/tracking/manifest.py`, `apps/api/services/reports.py`, `apps/api/routers/`, `tests/integration/test_model_export.py`.
+  - **Requirements:** Versioned local package containing frozen `FeatureSchema`, `FoldPreprocessor` parameters/vocabularies, safe model weights/parameters (e.g., `safetensors`/JSON, **never** untrusted `pickle`/`joblib` deserialization), and SHA-256 manifest checksum; verified round-trip prediction parity (`<= 1e-6`) against in-memory `TrustedModel`.
+  - **Acceptance:** Round-trip export/import parity + tamper-rejection tests pass with `0` skips.
+
+- [ ] **P1.4 — UCI Bank Marketing Mixed-Type Demo & Additional Tabular Families:**
+  - **Goal:** Demonstrate mixed numeric/categorical imbalanced classification with explicit pre-call leakage exclusion (`duration`).
+  - **Target files:** `scripts/fetch_examples.py`, `experiments/configs/bank_marketing.json`, `ml/models/classical.py` (optional new closed family if approved), `tests/unit/test_demo_scripts.py`, `docs/VALIDATION.md`.
+  - **Requirements:** Explicit `--accept-download` opt-in fetch (never downloaded during training); frozen config explicitly excludes `duration` and selects `average_precision` or `f1`; passes full CV + Dummy baseline beat + one-time holdout + offline ZIP report.
+  - **Acceptance:** `scripts/demo.py --dataset bank-marketing` completes end-to-end with verified manifest and offline ZIP.
+
+- [ ] **P1.5 — Optional Speed Levers (Gated — Requires Explicit Owner Decision First):**
+  - **Goal:** Further reduce California Housing / medium-dataset CPU wall time beyond `110.2s` if desired.
+  - **Target files:** `docs/ARCHITECTURE.md` (Decision Log update first), `ml/models/classical.py`, `ml/training/cv.py`, `tests/unit/test_classical_models.py`, `tests/integration/test_worker_spawn.py`.
+  - **Requirements:** **STOP AND ASK OWNER BEFORE STARTING.** Candidates: (a) allow `RandomForest n_jobs=T` under strict BLAS=1/OpenMP=1 non-nesting proof (saves ~18s on CH), and/or (b) reusable warm worker process pool (saves ~15s cold Windows `spawn` import). Must re-verify `test_reproducibility.py` (`<= 1e-6`), RSS headroom (`<= 4 GiB`), and API latency bounds.
+  - **Acceptance:** Recorded owner decision + non-nesting threadpool proof + full regression + fresh before/after benchmark in `docs/VALIDATION.md`.
+
+### Stage 3 — `v1.0.0`: Platform Expansion & Public Release Standards
+
+- [ ] **P2.1 — Rule-Based / Optional Local-LLM Observed-Metric Explainer:**
+  - **Goal:** Turn CV metrics, baseline deltas, variance, and leakage warnings into plain-language educational commentary.
+  - **Target files:** `ml/evaluation/explainer.py`, `apps/api/services/`, `apps/web/src/features/comparison/`, `tests/unit/test_explainer.py`.
+  - **Requirements:** Pure module consuming persisted CV/finalization manifests only (never raw rows or holdout before finalization); deterministic rule-based engine by default; optional local-only Ollama/llama.cpp adapter with explicit opt-in and zero paid/cloud API calls.
+  - **Acceptance:** Unit tests verify deterministic rule explanations, graceful offline fallback, and zero holdout disclosure before finalization.
+
+- [ ] **P2.2 — Advanced Splitting & Task Protocols (Multiclass / Grouped / Temporal):**
+  - **Goal:** Lift MVP binary/IID-only boundaries safely for broader real-world tabular datasets.
+  - **Target files:** `ml/contracts.py`, `ml/data/splits.py`, `ml/evaluation/metrics.py`, `apps/api/database/schema.py` (forward SQLite migration), `tests/unit/test_splits.py`, `tests/unit/test_metrics.py`.
+  - **Requirements:** Explicit protocol selection (`GroupKFold` with group column, `TimeSeriesSplit` with ordered timestamp column, or multiclass `macro_f1`/`log_loss`); zero silent fallback to random split when group/time column is declared; backward-compatible SQLite `SCHEMA_VERSION` migration tested from v1..latest.
+  - **Acceptance:** Split-leakage (group disjointness / strict temporal ordering) + migration + metric tests pass with `0` skips.
+
+- [ ] **V100-1 — Public Packaging & Release Automation:**
+  - **Goal:** Make ModelArena effortless to install, run, and verify as an open-source release.
+  - **Target files:** `pyproject.toml`, `CHANGELOG.md`, `README.md`, `.github/workflows/release.yml` (optional).
+  - **Requirements:** Expose clean console scripts (`modelarena` CLI), verify clean wheel/sdist build (`uv build`), finalize `CHANGELOG.md` and `README.md`, and complete full sequential release verification gate (`pytest`, `npm run build`, Playwright E2E, real demos, Git hygiene).
+  - **Acceptance:** Clean `uv build`, full sequential verification passes with `0` skips, release checklist logged in `docs/VALIDATION.md`.

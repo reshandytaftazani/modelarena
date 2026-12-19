@@ -53,7 +53,7 @@ class WorkloadOption:
     """One typed, bounded probe option; used to reject free-form client input."""
 
     name: str
-    kind: type
+    kind: type | tuple[type, ...]
     minimum: float | int | None = None
     maximum: float | int | None = None
 

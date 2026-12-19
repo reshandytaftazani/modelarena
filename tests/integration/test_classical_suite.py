@@ -13,7 +13,7 @@ from apps.api.services.jobs import prepare_experiment
 from apps.api.workers.supervisor import WorkerSupervisor
 from ml.contracts import DatasetConfig, FeatureColumn, FeatureSchema, FeatureType, ResourceLimits, RunConfig, TaskType
 from ml.data.csv_io import validate_csv
-from ml.models.classical import classical_families, model_families
+from ml.models.classical import model_families
 from ml.training.classical_suite import SuiteCancelled, evaluate_classical_suite
 
 

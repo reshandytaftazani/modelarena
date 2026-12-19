@@ -13,9 +13,7 @@ Verifies D20a:
 
 from dataclasses import replace
 import logging
-import math
 from pathlib import Path
-from typing import Any
 
 import numpy as np
 import pytest
@@ -26,7 +24,6 @@ from ml.contracts import (
     FeatureColumn,
     FeatureSchema,
     FeatureType,
-    MetricValue,
     ResourceLimits,
     RunConfig,
     TaskType,
@@ -35,7 +32,6 @@ from ml.contracts import (
 from ml.data.csv_io import validate_csv
 from ml.data.splits import _config_digest, create_split, training_from_manifest
 from ml.data.validation import configure_dataset
-from ml.models.classical import classical_families, model_families
 from ml.training.cv import compare_candidates, evaluate_candidate
 
 logger = logging.getLogger(__name__)

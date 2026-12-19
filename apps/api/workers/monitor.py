@@ -47,7 +47,7 @@ def process_creation_time(pid: int) -> float:
 
 
 def check_interval(seconds: object) -> float:
-    if (type(seconds) not in (int, float) or isinstance(seconds, bool)
+    if (not isinstance(seconds, (int, float)) or type(seconds) not in (int, float)
             or not MIN_INTERVAL_SECONDS <= seconds <= MAX_INTERVAL_SECONDS):
         raise ValueError("Sample interval must be between 0.05 and 5 seconds")
     return float(seconds)

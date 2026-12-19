@@ -360,14 +360,15 @@ class ResourceLimits:
                  "system_reserve_bytes", "sample_interval_seconds", "min_free_disk_bytes"}
         for item in fields(self):
             value = getattr(self, item.name)
+            default = item.default
             if item.name == "sample_interval_seconds":
-                valid = type(value) in (int, float) and value == item.default
+                valid = type(value) in (int, float) and value == default
             elif item.name == "compute_threads":
                 valid = type(value) is int and value in (2, 4, 6)
             elif item.name in fixed:
-                valid = type(value) is int and value == item.default
+                valid = type(value) is int and value == default
             else:
-                valid = type(value) is int and 0 < value <= item.default
+                valid = type(value) is int and isinstance(default, int) and 0 < value <= default
             if not valid:
                 raise ValueError(f"Invalid policy-v1 limit: {item.name}")
 
@@ -565,6 +566,8 @@ class CandidateResult:
                     or fold.epochs_trained is None or fold.inner_fit_row_count is None
                     or fold.stop_reason not in ("max_epochs", "early_stopping_patience")
                     or self.run_config is None or fold.epochs_trained > self.run_config.limits.max_epochs):
+                return False
+            if fold.metrics is None:
                 return False
             try:
                 value = fold.metrics.get(self.primary_metric).value

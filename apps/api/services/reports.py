@@ -12,17 +12,14 @@ import hashlib
 import html
 import json
 import math
-import os
 from pathlib import Path
 import re
 from typing import Any
 import zipfile
 
-from apps.api.database.repository import ConflictError, JobRepository, NotFoundError, _now
+from apps.api.database.repository import JobRepository, NotFoundError, _now
 from apps.api.services.leaderboard import _ensure_available
-from ml.contracts import TaskType
-from ml.evaluation.finalize import validate_final_result_payload
-from ml.tracking.manifest import canonical_bytes, digest_bytes, file_digest
+from ml.tracking.manifest import canonical_bytes, digest_bytes
 
 
 def _h(value: object) -> str:
@@ -392,7 +389,6 @@ def generate_report_html(
     for rank_idx, item in enumerate(ranked, start=1):
         fam = item["family"]
         cand = cand_by_family.get(fam, {})
-        cid = cand.get("candidate_id", "—")
         mean = _format_metric_val(item.get("mean"))
         std = _format_metric_val(item.get("std"))
         delta = _format_delta(item.get("baseline_delta"))
@@ -888,7 +884,6 @@ def _build_report(
     if row is None:
         raise NotFoundError(f"Experiment '{experiment_id}' not found")
 
-    config = json.loads(row["config_json"])
     profile = json.loads(row["profile_json"])
     run = json.loads(row["run_json"])
     limits = run.get("limits", {})

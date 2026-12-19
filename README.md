@@ -81,7 +81,11 @@ Prerequisites: Python 3.12 ([`uv`](https://docs.astral.sh/uv/)) and Node 22/24 (
 uv sync --locked
 npm --prefix apps/web ci
 
-# 2. Start the three local processes in separate terminals from the repo root
+# 2. Option A (1-command launcher) — starts the same three loopback processes together
+# Prints the per-session token and tears down the entire process tree on Ctrl+C
+uv run --locked python -m scripts.run_local
+
+# 2. Option B (manual 3 terminals) — start each process separately from the repo root
 # Terminal 1 — Loopback API (binds 127.0.0.1:8765 and prints the per-session token)
 uv run --locked python -m apps.api.server --ui-origin http://127.0.0.1:5173
 
@@ -92,7 +96,7 @@ uv run --locked python -m apps.api.workers.runner
 npm --prefix apps/web run dev -- --host 127.0.0.1
 ```
 
-Paste the session token printed by Terminal 1 into the dashboard UI. The token stays in browser memory only (never stored in `localStorage`, cookies, or the URL).
+Paste the session token printed at startup into the dashboard UI. The token stays in browser memory only (never stored in `localStorage`, cookies, or the URL).
 
 ## Example datasets & reproducible demos
 

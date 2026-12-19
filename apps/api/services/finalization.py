@@ -1,11 +1,6 @@
 """Immutable holdout reservation, pre-evaluation retry, and one-time evaluation gate."""
 
-from dataclasses import asdict
-import json
 import math
-from pathlib import Path
-from typing import Any
-from uuid import uuid4
 
 from apps.api.database.repository import ConflictError, JobRecord, JobRepository, NotFoundError, WorkerIdentity, _now
 from apps.api.services.retention import find_tombstone

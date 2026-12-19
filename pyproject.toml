@@ -39,7 +39,13 @@ dependencies = [
 ]
 
 [dependency-groups]
-dev = ["pytest==9.1.1", "httpx==0.28.1"]
+dev = [
+    "pytest==9.1.1",
+    "httpx==0.28.1",
+    "pyyaml==6.0.3",
+    "ruff==0.17.8",
+    "mypy==2.5.0",
+]
 
 [project.urls]
 Homepage = "https://github.com/reshandytaftazani/modelarena"
@@ -62,3 +68,30 @@ explicit = true
 testpaths = ["tests/unit", "tests/integration", "tests/e2e"]
 pythonpath = ["."]
 addopts = "-ra"
+
+[tool.ruff]
+target-version = "py312"
+extend-exclude = [
+    "tests/legacy_admission",
+    "docs/archive",
+    ".sdd-workspace",
+    "graphify-out",
+]
+
+[tool.ruff.lint]
+select = ["E9", "F"]
+
+[tool.mypy]
+python_version = "3.12"
+warn_unused_ignores = true
+ignore_missing_imports = true
+files = [
+    "ml/contracts.py",
+    "ml/evaluation/metrics.py",
+    "apps/api/settings.py",
+    "apps/api/console.py",
+    "apps/api/security.py",
+    "apps/api/workers/control.py",
+    "apps/api/workers/monitor.py",
+    "scripts/run_local.py",
+]

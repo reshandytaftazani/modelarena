@@ -22,7 +22,6 @@ from mlflow.tracking import MlflowClient
 import numpy as np
 import psutil
 import pytest
-import torch
 
 from apps.api.database.repository import WorkerIdentity
 
@@ -589,7 +588,7 @@ def test_supervisor_hard_watchdog_terminates_stuck_mlp_child(tmp_path, monkeypat
     with repo._connection() as db:
         assert db.execute("SELECT count(*) FROM candidates WHERE job_id=?", (job.job_id,)).fetchone()[0] == 0
     # 5. Worker slot can be recovered safely
-    recovered = repo.claim_next(WorkerIdentity("supervisor-recovery", repo.lease_generation()))
+    repo.claim_next(WorkerIdentity("supervisor-recovery", repo.lease_generation()))
     assert repo.get_job(job.job_id).state == "failed"
 
 
@@ -681,7 +680,7 @@ def test_mlp_fold_deadline_versus_cancellation_race(tmp_path, monkeypatch):
     with repo._connection() as db:
         assert db.execute("SELECT count(*) FROM candidates WHERE job_id=?", (job.job_id,)).fetchone()[0] == 0
     # Verify slot is recovered
-    recovered = repo.claim_next(WorkerIdentity("supervisor-cancel-recovery", repo.lease_generation()))
+    repo.claim_next(WorkerIdentity("supervisor-cancel-recovery", repo.lease_generation()))
     assert repo.get_job(job.job_id).state == "cancelled"
 
 

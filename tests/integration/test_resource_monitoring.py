@@ -11,7 +11,6 @@ import sqlite3
 import subprocess
 import sys
 import time
-from pathlib import Path
 
 import pytest
 
@@ -136,7 +135,7 @@ def test_child_resources_are_sampled_and_reported(tmp_path):
 
 def test_reduced_test_only_rss_threshold_fails_the_job_safely(tmp_path):
     repo = JobRepository(tmp_path / "metadata.sqlite3")
-    job = _queued_job(repo, tmp_path)
+    _queued_job(repo, tmp_path)
     supervisor = _supervisor(
         repo, limits=ResourceLimits(child_rss_bytes=256 * 1024**2),
         options={"work_seconds": 20.0, "steps": 1, "allocate_mb": 512, "report_pools": False},
@@ -195,7 +194,7 @@ def test_child_crash_is_persisted_without_partial_results(tmp_path):
 
 def test_workload_failure_never_echoes_raw_exception_text(tmp_path, caplog):
     repo = JobRepository(tmp_path / "metadata.sqlite3")
-    job = _queued_job(repo, tmp_path)
+    _queued_job(repo, tmp_path)
     secret = "PATIENT-ROW-1999-5.4321"
     supervisor = _supervisor(
         repo, options={"work_seconds": 0.0, "raise_message": secret, "report_pools": False},

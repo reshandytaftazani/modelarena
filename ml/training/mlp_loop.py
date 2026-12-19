@@ -16,7 +16,6 @@ from threadpoolctl import threadpool_limits
 from ml.contracts import (
     EpochLoss,
     FoldManifest,
-    ResourceLimits,
     RunConfig,
     TaskType,
     TrainingContext,

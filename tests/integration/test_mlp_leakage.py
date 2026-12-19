@@ -16,25 +16,21 @@ from ml.contracts import (
     FeatureColumn,
     FeatureSchema,
     FeatureType,
-    FoldManifest,
     ResourceLimits,
     RunConfig,
     TaskType,
-    TrainingContext,
     TrainingView,
 )
 from ml.data.csv_io import validate_csv
 from ml.data.splits import create_split, training_from_manifest
 from ml.data.validation import configure_dataset
-from ml.models.mlp import ArrayDataset, create_dataloader, make_mlp
+from ml.models.mlp import create_dataloader, make_mlp
 from ml.preprocessing.factory import FoldPreprocessor
-from ml.training.cv import evaluate_candidate, train_mlp_fold
+from ml.training.cv import train_mlp_fold
 from ml.training.mlp_loop import (
     EpochLoss,
     MLPFoldResult,
-    MLPTrainingResult,
     RunControl,
-    derive_fold_seed,
     train_mlp,
 )
 from tests.integration.test_baseline_cv import context_for

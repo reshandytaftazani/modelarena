@@ -86,10 +86,10 @@ def score_predictions(task: TaskType, truth: ArrayLike, prediction: ArrayLike,
                 r2 = MetricValue("r2", float(1 - np.sum(residual**2) / np.sum((y - np.mean(y))**2)))
     except FloatingPointError:
         raise ValueError("Regression metric arithmetic exceeds finite range") from None
-    metrics = (MetricValue("mae", mae), MetricValue("rmse", rmse), r2)
-    if any(metric.value is not None and not math.isfinite(metric.value) for metric in metrics):
+    reg_metrics = (MetricValue("mae", mae), MetricValue("rmse", rmse), r2)
+    if any(metric.value is not None and not math.isfinite(metric.value) for metric in reg_metrics):
         raise ValueError("Metric output must be finite")
-    return MetricBundle(task, len(y), metrics)
+    return MetricBundle(task, len(y), reg_metrics)
 
 
 def _sample_indices(length: int, cap: int) -> tuple[int, ...]:
@@ -110,9 +110,16 @@ def oof_diagnostics(task: TaskType, points: tuple[DiagnosticPoint, ...], cap: in
         raise ValueError("OOF row identities must be unique")
     truth = [point.truth for point in ordered]
     predictions = [point.prediction for point in ordered]
-    probabilities = [point.probability for point in ordered] if task == TaskType.BINARY_CLASSIFICATION else None
+    probabilities: list[float] | None = None
+    if task == TaskType.BINARY_CLASSIFICATION:
+        probabilities = []
+        for point in ordered:
+            if point.probability is None:
+                raise ValueError("Probability must be a finite numeric vector")
+            probabilities.append(point.probability)
     metrics = score_predictions(task, truth, predictions, probabilities)
-    roc_points = pr_points = ()
+    roc_points: tuple[tuple[float, float], ...] = ()
+    pr_points: tuple[tuple[float, float], ...] = ()
     if task == TaskType.BINARY_CLASSIFICATION and len(set(truth)) == 2:
         fpr, tpr, _ = roc_curve(truth, probabilities)
         precision, recall, _ = precision_recall_curve(truth, probabilities)

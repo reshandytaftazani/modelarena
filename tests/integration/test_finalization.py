@@ -4,7 +4,6 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from threading import Barrier
 from unittest.mock import patch
-import json
 import multiprocessing
 import os
 
@@ -533,9 +532,7 @@ def test_equivalent_upload_deletion_serializes_with_partition_preparation(tmp_pa
 def _run_fixture_cv(tmp_path, task=TaskType.REGRESSION, family="dummy"):
     import shutil
     from ml.contracts import ResourceLimits, RunConfig
-    from ml.data.csv_io import validate_csv
     from apps.api.services.datasets import upload_root
-    from apps.api.services.jobs import prepare_experiment
     from apps.api.workers.supervisor import WorkerSupervisor
 
     limits = ResourceLimits(compute_threads=2, max_epochs=2, mlp_fold_seconds=15)

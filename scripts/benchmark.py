@@ -2412,7 +2412,6 @@ def main(argv=None) -> None:
             report = run_initial_probe(config, output)
             report_prefix = "initial"
 
-        from ml.tracking.manifest import execution_provenance
         report["execution_provenance"] = get_benchmark_provenance()
         report["inventory"] = inventory
         report["code_dirty"] = bool(dirty.get("value")) if dirty["status"] == "observed" else None

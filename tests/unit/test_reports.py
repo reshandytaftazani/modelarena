@@ -1,9 +1,6 @@
 """Unit tests for offline report generation, checksums, escaping, and leakage safety."""
 
 from dataclasses import asdict, replace
-import hashlib
-import html
-import json
 from pathlib import Path
 from unittest.mock import patch
 import zipfile
@@ -15,9 +12,8 @@ from apps.api.services.finalization import compute_candidate_digest, reserve
 from apps.api.services.jobs import prepare_experiment
 from apps.api.services.reports import build_report, verify_report_zip
 from apps.api.services.retention import request_deletion
-from ml.contracts import DatasetConfig, FeatureColumn, FeatureSchema, FeatureType, MetricBundle, MetricValue, ResourceLimits, RunConfig, TaskType
+from ml.contracts import DatasetConfig, FeatureColumn, FeatureSchema, FeatureType, RunConfig, TaskType
 from ml.data.csv_io import validate_csv
-from ml.evaluation import finalize
 from ml.evaluation.finalize import stage_final_bundle
 from ml.tracking.publication import stage_attempt
 from tests.integration.test_classical_suite import prepared_fixture
@@ -245,7 +241,6 @@ def test_build_report_cv_only(tmp_path):
     verified = verify_report_zip(report_path)
     manifest = verified["manifest"]
     metrics = verified["metrics"]
-    curves = verified["curves"]
     html_text = verified["html"]
 
     # Assert status is CV only

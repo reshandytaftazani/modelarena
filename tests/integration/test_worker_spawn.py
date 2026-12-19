@@ -8,7 +8,6 @@ trained model or generated artifact is involved.
 """
 
 from concurrent.futures import ThreadPoolExecutor
-import json
 import os
 import sqlite3
 import subprocess

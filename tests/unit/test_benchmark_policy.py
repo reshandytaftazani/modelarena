@@ -9,14 +9,9 @@ Tests normative rules from ARCHITECTURE.md section 10 and IMPLEMENTATION_PLAN.md
 - Memory budget calculation: round-up-to-0.5-GiB(max(1 GiB, 1.25*P + 0.25 GiB))
 """
 
-import math
 import pytest
 
 from scripts.benchmark_policy import (
-    EligibilityResult,
-    MemorySelectionResult,
-    ThreadSelectionResult,
-    WorkloadMetrics,
     compute_workload_metrics,
     evaluate_trial_eligibility,
     select_memory_budget,

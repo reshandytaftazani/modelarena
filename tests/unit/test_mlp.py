@@ -1,6 +1,5 @@
 """Unit tests for PyTorch CPU MLP architecture, dataset/dataloader, and training loop."""
 
-from dataclasses import replace
 import numpy as np
 import pytest
 import torch
@@ -17,8 +16,6 @@ from ml.models.mlp import (
 )
 from ml.training.classical_suite import SuiteCancelled
 from ml.training.mlp_loop import (
-    EpochLoss,
-    MLPTrainingResult,
     NonFiniteLossError,
     RunControl,
     TrainingCancelled,
@@ -260,7 +257,7 @@ def test_train_mlp_no_gradient_leakage_into_validation():
 
     torch.Tensor.backward = spy_backward
     try:
-        result = train_mlp(model, train_loader, val_loader, optimizer=optimizer, max_epochs=2, patience=5)
+        train_mlp(model, train_loader, val_loader, optimizer=optimizer, max_epochs=2, patience=5)
         # 2 epochs * 2 train batches = exactly 4 backward calls. 0 from validation.
         assert backward_called == 4
     finally:

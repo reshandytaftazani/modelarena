@@ -641,7 +641,7 @@ class JobRepository:
             raise TypeError("WorkerIdentity required")
         _text(job_id)
         with self._transaction() as db:
-            row = self._owned_running_row(db, owner, job_id)
+            self._owned_running_row(db, owner, job_id)
             now = _now()
             db.execute("UPDATE jobs SET heartbeat_at=?,updated_at=? WHERE job_id=?", (now, now, job_id))
             db.execute("UPDATE worker_lease SET heartbeat_at=? WHERE singleton=1 AND owner_token=?",

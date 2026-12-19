@@ -16,7 +16,6 @@ import pickle
 import secrets
 from statistics import median
 from time import perf_counter
-from typing import Callable
 from uuid import uuid4
 
 import numpy as np

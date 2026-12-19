@@ -468,7 +468,6 @@ class WorkerSupervisor:
         mlp_completed = 0
         fold_proof = None
         fold_closed = False
-        evaluation_capability = None
         while True:
             now = perf_counter()
             # This is a control channel, not best-effort progress. The child
@@ -488,7 +487,6 @@ class WorkerSupervisor:
                                     self.repository, fin_dict["finalization_id"], eval_msg[1],
                                     owner=self.owner, job_id=job.job_id, attempt_id=job.attempt_id,
                                 )
-                                evaluation_capability = capability
                                 self._evaluation_pipe.send(("capability", capability))
                             except Exception as e:
                                 logger.warning("start_evaluation failed: %s", e)
