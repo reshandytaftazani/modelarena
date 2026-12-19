@@ -11,9 +11,9 @@ If sources conflict or are unclear, stop, name the conflict, and ask the owner. 
 
 ## Current phase & scope
 
-- Core ML, backend API/worker, frontend dashboard, finalization, and complete deletion (Days 1–20 and Days 22–25) are complete.
-- **Retired subsystem (do not touch or expand):** OS-level Windows Host Admission (`apps/api/workers/admission*.py`, `scripts/provision_admission.py`, `tests/legacy_admission/`, `docs/archive/`, branch `archive/g3-admission`). Per the 2026-12-19 owner decision, ModelArena uses **Light G3** (local SQLite/file locking for single-user execution) and focuses straight on finishing **Light G3 → Day 26 → Day 27 → Day 28 (G4)**.
-- Work on one task at a time in the order listed in `docs/IMPLEMENTATION_PLAN.md`. Do not start P1/P2 stretch items before G4 passes.
+- **MVP v0.1.0 (`Gate G4 PASS`, 2026-12-19):** Days 1–28 (core ML, classical & PyTorch CPU MLP CV, finalization, complete deletion, Light G3 benchmark, named demos, full regression, and 3-terminal release verification) are complete and verified.
+- **Retired subsystem (removed from `main`; preserved on local branch `archive/g3-admission` `302593c`):** OS-level Windows Host Admission (`admission*.py`, `provision_admission.py`, `tests/legacy_admission/`, `docs/archive/`). Per the 2026-12-19 owner decision, ModelArena uses **Light G3** (local SQLite/file locking for single-user execution). Do not reintroduce OS-level host admission.
+- Post-G4 work (bug fixes, UI polish, or P1/P2 backlog items in `docs/IMPLEMENTATION_PLAN.md`) proceeds one scoped task at a time on owner request.
 
 ## Workflow (keep it straight and simple)
 
