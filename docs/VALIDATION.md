@@ -14,7 +14,8 @@
 | Light G3 cleanup & test unification | **Verified locally (2026-12-19)** | See entry below. |
 | Light G3 (`L-G3a` + `L-G3b`) | **Verified (2026-12-19)** | 27-trial CPU benchmark (`T=2/4/6`, `work_equivalence_audit=True`, peak RSS `396.65 MiB`, min avail RAM `7.70 GiB`, max API p95 `51.79 ms`); retains `provisional T=4 / 4 GiB` pending `D28a` 5-min manual desktop check. |
 | Day 26 (`D26a` + `D26b`) | **Verified (2026-12-19)** | Offline fetch, both named demos (`breast-cancer` F1 `0.9808` CV / `0.9861` holdout; `california-housing` RMSE `0.4701` CV / `0.4620` holdout), `test_local_flow.py` (`2 passed`), verified `README.md`. |
-| `D27` / `D28 (G4)` | **Pending** | Next ordered tasks in [IMPLEMENTATION_PLAN.md](IMPLEMENTATION_PLAN.md). |
+| Day 27 (`D27a` + `D27b`) | **Verified (2026-12-19)** | Full sequential regression gate: `774 passed, 0 skipped` (`pytest`), frontend `tsc && vite build` passed (`6.14s`), `56 passed, 0 skipped` (Playwright E2E across all 5 specs). Zero P0 defects. |
+| Day 28 (`D28a` + `D28b` / **G4**) | **PASSED (2026-12-19)** | 3-terminal Windows start/stop + 5-min live check (`444` probes, `0` failed, API p95 `<= 16.92 ms`, UI p95 `3.93 ms`, min avail RAM `7.73 GiB`, peak worker tree RSS `785.55 MiB`), offline ZIP & Git hygiene clean, all 13 P0 requirements and Definition of Done audited and verified. |
 
 ---
 
@@ -96,3 +97,71 @@
   - Worst-case under-load API latency: max `/health` p95 **`34.64 ms`** (bound `<= 250 ms`), max `/jobs` p95 **`51.79 ms`** (bound `<= 500 ms`), max single probe **`54.29 ms`** (bound `<= 2000 ms`).
 - **Policy Decision:** Retained **`provisional T=4 / 4.0 GiB`** per `scripts/benchmark_policy.py` (`selected_threads = null`, `memory_selection.status = provisional`) because: (1) unattended CLI execution does not self-attest the 5-minute manual desktop usability check (scheduled in `D28a`), and (2) 1 of 27 trials (Trial 3, `Rep 1 T=2 BC-small-MLP`) missed the 30s continuous `<20%` CPU settling window within `120s` during a brief mid-run status inspection. Note: raw wall medians across `T=2/4/6` are within `2.1%` of each other with `T=2` marginally lowest.
 - **Not yet run:** Full sequential regression (`D27b`: full `pytest`, `npm run build`, Playwright `test:e2e`) and final release verification (`D28a/D28b`).
+
+---
+
+## 2026-12-19 — Phase 3 Full Sequential Regression Gate (`D27a` + `D27b`)
+
+- **Environment:** Windows 11 (Python 3.12.15 via `uv`, Node/npm, Chromium `158.0.8127.18` installed via `npx --prefix apps/web playwright install chromium`), commit `bd903ea` on `main`.
+- **Sequential test execution (one heavy suite at a time):**
+  1. `uv run --locked --no-sync pytest -q` → **774 passed, 0 failed, 0 skipped** in `1017.75s` (`16m57s`). Covers all unit, integration, and backend E2E tests including split/fold manifests, leakage guards, finalization audit records, Windows native-fit cancellation/restart reconciliation, complete deletion, benchmark policy, demo scripts, and `tests/e2e/test_local_flow.py`.
+  2. `npm --prefix apps/web run build` → **passed** (`tsc && vite build`, `2015 modules transformed`, built in `6.14s`).
+  3. `npm --prefix apps/web run test:e2e` → **56 passed, 0 failed, 0 skipped** in `4.4m` (`4m26s`, 1 worker) across all 5 Playwright specs (`comparison.spec.ts`, `finalization.spec.ts`, `jobs.spec.ts`, `monitor.spec.ts`, `upload.spec.ts`), including real worker execution, real mid-job refresh, real job cancellation (`R3`, `10.0s`), real CV-only/finalization ZIP downloads, and holdout isolation checks.
+- **P0 defects found:** None (`0` failures across `830` total automated tests). Documented one-time `npx --prefix apps/web playwright install chromium` prerequisite in `README.md`.
+- **Not yet run:** `D28a` (3-terminal Windows start/stop verification, offline ZIP inspection, Git hygiene, 5-minute live dashboard usability check) and `D28b` (final 13-item P0 traceability & G4 release decision).
+
+---
+
+## 2026-12-19 — Phase 4 Final Release Verification & G4 Decision (`D28a` + `D28b`)
+
+### 1. Clean Windows 3-Terminal Live Check, Offline ZIPs & Git Hygiene (`D28a`)
+- **Offline cached examples verified (`scripts/fetch_examples.py`):**
+  - `data/examples/breast_cancer.csv` (`569` rows, `raw_sha256=75a1d74a59df...`) — verified.
+  - `data/examples/california_housing.csv` (`20,640` rows, `raw_sha256=94ef369b909f...`) — verified.
+- **Offline ZIP report inspection (`apps.api.services.reports.verify_report_zip`):**
+  - `modelarena-demo-breast-cancer.zip` (`18,112` bytes, `status=evaluated`, `curves.json`, `manifest.json`, `metrics.json`, `report.html` `48,065` chars) — checksums verified, zero `http://`/`https://` URLs, zero `<script>`, zero binary/serialized model files.
+  - `modelarena-demo-california-housing.zip` (`91,292` bytes, `status=evaluated`, `curves.json`, `manifest.json`, `metrics.json`, `report.html` `170,292` chars) — checksums verified, zero `http://`/`https://` URLs, zero `<script>`, zero binary/serialized model files.
+- **Git hygiene:** `0` forbidden runtime/data/artifact/secret/model files tracked (`data/`, `artifacts/`, SQLite DBs, MLflow runs cleanly excluded via `.gitignore`).
+- **Windows 3-terminal start/stop & 5-minute live responsiveness/headroom check:**
+  - Launched all three documented README processes against an isolated temporary `MODELARENA_HOME` (`MODELARENA_COMPUTE_THREADS=4`): `apps.api.server` (loopback `127.0.0.1:8766`, verified `403 token_rejected` without session token), `apps.api.workers.runner`, and `npm --prefix apps/web run dev -- --host 127.0.0.1 --port 5174`.
+  - Ran a real **training-only** California Housing 5-fold CV job (`20,640` rows, all 5 families including PyTorch CPU MLP) — holdout strictly untouched (`finalization.state = "unselected"`).
+  - Job transitions observed: `queued → running → completed` in **`185.09s`**; leaderboard verified `partition = "cross_validation_training"` with all 5 ranked families.
+  - Live HTTP responsiveness over **`301.0s`** (`444` probes total, **`0` failed probes**):
+    - API `/health` (`148` probes): p50 **`9.58 ms`**, p95 **`16.92 ms`**, max **`34.63 ms`**.
+    - API `/api/v1/jobs/{job_id}` (`148` probes): p50 **`7.44 ms`**, p95 **`10.69 ms`**, max **`22.05 ms`**.
+    - Vite UI `/` (`148` probes): p50 **`2.85 ms`**, p95 **`3.93 ms`**, max **`12.85 ms`**.
+  - Memory headroom over 5-minute run: minimum available system RAM **`7.73 GiB`** (`>= 4.0 GiB` reserve preserved), peak worker process tree RSS **`785.55 MiB`** (`<= 4.0 GiB` soft cap), peak API tree RSS **`384.58 MiB`**.
+  - Clean shutdown: stopping the worker immediately transitioned `/health` to `worker = "not_detected"`; all 3 processes exited cleanly with zero orphan processes.
+
+### 2. Mandatory 13-Item P0 Traceability & Definition of Done Audit (`D28b`)
+
+| P0 ID | Requirement (`docs/PROJECT_SPEC.md`) | Verified Evidence (Fresh 2026-12-19 Session) | Status |
+|---|---|---|---|
+| **P0.1** | CSV upload, validation, fingerprint/hash, column/target selection | `test_csv_io.py`, `test_validation.py`, `test_api.py` (in `774 passed`), `upload.spec.ts` (in `56 passed`), `test_local_flow.py` (`2 passed`), `D26a` demos. | **PASS** |
+| **P0.2** | Training-only dataset profiling (dims, dtypes, missingness, target, imbalance, stats) | `test_profile.py` (in `774 passed`), `upload.spec.ts` (no holdout preview), `test_local_flow.py` (`96/120` train-only profile), `D26a` demos (`455/569`, `16,512/20,640`). | **PASS** |
+| **P0.3** | Default 80/20 locked holdout split, stratified for classification, isolated from selection | `test_splits.py`, `test_holdout_gate.py`, `test_finalization.py`, `test_benchmark.py` (`_HoldoutAuditTuple`), `D26a` & `D28a` (`unselected` after CV). | **PASS** |
+| **P0.4** | Fold-local preprocessing & memory guards (numeric/categorical, unknown handling) | `test_preprocessing.py`, `test_resource_estimates.py`, `test_mlp_leakage.py` (in `774 passed`), `test_local_flow.py` (mixed numeric/categorical/missing CSV). | **PASS** |
+| **P0.5** | Classical families (4 × 2 tasks: Dummy, Logistic/Ridge, RF, HGB) | `test_classical_models.py`, `test_classical_suite.py` (in `774 passed`), `D26a` Breast Cancer & California Housing full 5-fold demos (all beat Dummy). | **PASS** |
+| **P0.6** | PyTorch CPU MLP (64/32/ReLU, Adam 1e-3, batch 32, patience 10, max 100), inner early stopping & loss curves | `test_mlp.py`, `test_mlp_leakage.py`, `test_mlp_cv.py` (in `774 passed`), `comparison.spec.ts` (in `56 passed`), `D26a` demos (5/5 folds finite curves). | **PASS** |
+| **P0.7** | Comparable 5-fold CV evaluation, task metrics, null reasons & durations | `test_metrics.py`, `test_cv_protocol.py` (in `774 passed`), `comparison.spec.ts` (null reasons & diagnostics), `D26a` demos. | **PASS** |
+| **P0.8** | Local MLflow tracking + SQLite metadata + immutable checksummed manifests | `test_tracking.py`, `test_reproducibility.py` (in `774 passed`, max rerun deviation `0.0` within `<= 1e-6` abs / `<= 1e-5` rel), `D26a` demos (MLflow DB + verified SHA-256 manifests). | **PASS** |
+| **P0.9** | CV-only leaderboard ranked by primary metric with baseline delta & mean/std (no holdout) | `test_leaderboard.py` (in `774 passed`), `comparison.spec.ts` (zero holdout requests), `test_local_flow.py`, `D26a` demos. | **PASS** |
+| **P0.10** | Separate durable local Windows worker, single active job, cancel/interrupt & restart reconciliation | `test_job_repository.py`, `test_worker_spawn.py`, `test_worker_lifecycle.py`, `test_local_runtime.py` (in `774 passed`), `jobs.spec.ts` & `monitor.spec.ts` (`R1/R2/R3` real worker + cancel in `56 passed`), `D28a` 3-terminal check. | **PASS** |
+| **P0.11** | Final CV-only selection, full-train refit, one-time holdout evaluation & audit trail | `test_refit.py`, `test_finalization.py`, `test_retention.py` (in `774 passed`), `finalization.spec.ts` (in `56 passed`), `test_local_flow.py` (`409 conflict` on second candidate & retry), `D26a` demos. | **PASS** |
+| **P0.12** | Full local dashboard (`upload → configure → train → monitor → compare → inspect → finalize → report`) & offline ZIP report | `test_reports.py`, `test_local_flow.py` (in `774 passed`), all 5 Playwright E2E specs (`56 passed`), `npm run build` (`6.14s`), `D28a` offline ZIP verification. | **PASS** |
+| **P0.13** | Critical automated tests, reproducible demos, setup README & documented limitations | `774` pytest (`0` skips) + `56` Playwright E2E (`0` skips) + `D26a` named demos + `L-G3b` 27-trial benchmark + `D28a` 3-terminal check + verified `README.md`, `EXPERIMENT_PROTOCOL.md`, `MODEL_CARDS.md`. | **PASS** |
+
+### 3. Recorded Tolerances, Performance & Known Limitations
+- **Deterministic rerun tolerance:** Policy `<= 1e-6` absolute or `<= 1e-5` relative deviation (timings excluded); observed local deviation **`0.0`** across all 10 model families (`test_reproducibility.py`). Cross-OS/CPU bitwise identity is not claimed.
+- **Measured reference performance (Ryzen 5 5500U, 6C/12T, 15.33 GiB RAM, Windows 11, CPU-only, `T=4 / 4 GiB`):**
+  - Breast Cancer full 5-fold CV + refit + holdout + ZIP report: **`40.3s`** (well within the `~5 min` spec target).
+  - California Housing full 5-fold CV + PyTorch CPU MLP + refit + holdout + ZIP report: **`204.2s`** (`3m26s`).
+  - 27-trial serial CPU scaling (`T=2/4/6`): medians within `2.1%`, peak RSS **`396.65 MiB`**, min avail RAM **`7.70 GiB`**, max API p95 **`51.79 ms`**.
+  - 5-minute 3-terminal live check: API p95 **`16.92 ms`**, Vite UI p95 **`3.93 ms`**, min avail RAM **`7.73 GiB`**, peak worker tree RSS **`785.55 MiB`**.
+- **Known limitations & scope boundaries:**
+  - Resource defaults (`T=4` compute threads, `4.0 GiB` child RSS soft cap) remain conservatively labelled **provisional** per `scripts/benchmark_policy.py` (27-trial `L-G3b` CLI run had 1/27 settling timeout and no interactive desktop attestation inside `benchmark.py`; live 5-minute 3-terminal responsiveness is verified independently in `D28a`).
+  - MVP scope is strictly local, single-user, CPU-only binary classification and regression on approximately independent tabular rows (`<= 20 MB`, `<= 50,000` rows). Multiclass, grouped/temporal splitting, distributed/cloud training, live inference serving, untrusted pickle loading, and paid LLM integrations are excluded.
+  - P1/P2 stretch items (nested `RandomizedSearchCV`, validation permutation importance, trusted local model export/import, UCI Bank Marketing, optional local explanations) are deferred post-G4.
+
+### 4. Final Gate Decision
+- **Gate G4: PASS (2026-12-19).** All 13 P0 requirements and Definition of Done criteria in `docs/PROJECT_SPEC.md` are verified with fresh executed evidence (`774` pytest + `56` Playwright E2E + frontend build + both real demos + 27-trial CPU benchmark + 5-minute 3-terminal Windows verification, zero skips, zero P0 failures).

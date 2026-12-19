@@ -44,11 +44,14 @@ operating systems or CPUs is not guaranteed.
 
 ## Artifacts and provenance
 
-Day 18 creates private, locally generated model/preprocessor files with hashes,
-selection and split identities, CV-evidence digest, epoch policy, training loss
-and software provenance. Verification accepts only a handle issued within the
-writing process and checks the bytes; it does not load the model. The live
-in-process model can be used by the future final evaluator. Checksums do not make
-unknown pickle safe or guarantee portability. There is no external model import,
-model download/export, or standalone inference feature in this work. Local
-owner or same-process hostile code is outside the provenance boundary.
+Final refit creates private, locally generated model/preprocessor files with
+hashes, selection and split identities, CV-evidence digest, epoch policy,
+training loss and software provenance. Verification accepts only a handle issued
+within the writing process and checks the bytes; it does not deserialize
+untrusted external artifacts. The live in-process refitted model is scored once
+by the final evaluator against the locked holdout partition, and an offline
+HTML/JSON/SVG ZIP report is generated without bundling serialized weights.
+Checksums do not make unknown pickle safe or guarantee portability. There is no
+external model import, model download/export, or standalone inference feature in
+MVP (deferred to post-G4 P1). Local owner or same-process hostile code is
+outside the provenance boundary.

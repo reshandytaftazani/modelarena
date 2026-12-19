@@ -1,11 +1,11 @@
 # ModelArena Implementation Plan
 
-> **CURRENT STATUS — 2026-12-19**
+> **CURRENT STATUS — 2026-12-19 (G4 PASS — LOCAL RELEASE VERIFIED)**
+> - **Gate G4: PASS (2026-12-19).** All P0 requirements (P0.1–P0.13) and Definition of Done criteria in `docs/PROJECT_SPEC.md` are complete and verified on Windows CPU (`774` pytest passed, `0` skips; frontend build passed; `56` Playwright E2E passed, `0` skips; both real demos `breast-cancer` and `california-housing` passed; 27-trial Light G3 CPU benchmark completed; 5-minute 3-terminal Windows live check passed; offline ZIPs and Git hygiene verified).
 > - **Decision (2026-12-19): Light G3 adopted; OS-level Host Admission retired.** Uncommitted G3-2 OS-admission work was safely archived on branch `archive/g3-admission` (`302593c`), and historical Day-21 admission docs/logs were moved to `docs/archive/` and `tests/legacy_admission/`.
-> - **Completed & accepted:** Days 1–20 (G1 + G2 passed: ML core, classical + PyTorch MLP CV, refit, one-time holdout gate, MLflow tracking, offline ZIP reports, reproducibility) AND Days 22–25 (application worker decoupling `D21-W`, full React/TS/Tailwind/Recharts dashboard, final evaluation UI, complete cross-store deletion `D25b`).
-> - **Test suite & collector:** `scripts/benchmark.py` and `JobRepository` collector locks are decoupled from mandatory OS-level host admission (using local SQLite + `full.lock` + atomic fsync checkpoints). Single-command `uv run --locked --no-sync pytest` runs all active product tests without `--ignore` lists or two-path workarounds.
-> - **Resource defaults:** `T=4` compute threads and `4 GiB` child RSS soft cap remain **provisional** per `scripts/benchmark_policy.py` after the 27-trial `L-G3b` CPU benchmark (all 27 trials completed with `work_equivalence_audit.passed = True`, observed peak RSS `396.65 MiB`, min available RAM `7.70 GiB`, max API p95 `51.79 ms`; retaining provisional defaults pending the `D28a` 5-minute manual desktop usability check).
-> - **Next up (straight path to G4 release):** `L-G3` (**done**) and `D26` (**done**). Remaining: `D27a` / `D27b` (full sequential regression: `pytest`, `npm build`, Playwright `test:e2e`) → `D28a` / `D28b` (3-terminal Windows verification, 5-min desktop check, final G4 release audit).
+> - **Completed & accepted:** Days 1–28 (`G1`, `G2`, Light `G3`, `D26`, `D27`, `D28` / **G4 PASS**).
+> - **Resource defaults:** `T=4` compute threads and `4 GiB` child RSS soft cap remain conservatively labelled **provisional** per `scripts/benchmark_policy.py` (27-trial `L-G3b` observed peak RSS `396.65 MiB`, min avail RAM `7.70 GiB`, max API p95 `51.79 ms`; `D28a` 5-minute 3-terminal live check observed API p95 `16.92 ms`, UI p95 `3.93 ms`, min avail RAM `7.73 GiB`, peak worker tree RSS `785.55 MiB`).
+> - **Next up:** Local MVP release is complete. Optional P1/P2 backlog items below may begin only on owner request.
 
 *(Full historical plan and legacy Day 1–25 prompts are preserved in Git history, local branch `archive/g3-admission`, and local gitignored `docs/archive/`.)*
 
@@ -62,8 +62,8 @@ Work strictly in order, one task at a time.
 **Dependencies:** D26 complete.
 **Files:** Only failing P0 owners + `docs/VALIDATION.md`.
 
-- [ ] **D27a (1.5 h reserve):** Fix any discovered P0 defect (leakage, worker, finalization, tracking, deletion, UI, or demo) with a regression test. If none fail, verify split/fold manifests, finalization audit records, and Windows native-fit cancellation/restart.
-- [ ] **D27b (1 h reserve):** Execute the full regression gate sequentially (one suite at a time) and record raw counts, durations, environment, and `skips = 0` for critical tests in `docs/VALIDATION.md`:
+- [x] **D27a (1.5 h reserve):** Fix any discovered P0 defect (leakage, worker, finalization, tracking, deletion, UI, or demo) with a regression test. If none fail, verify split/fold manifests, finalization audit records, and Windows native-fit cancellation/restart.
+- [x] **D27b (1 h reserve):** Execute the full regression gate sequentially (one suite at a time) and record raw counts, durations, environment, and `skips = 0` for critical tests in `docs/VALIDATION.md`:
   - `uv run --locked --no-sync pytest`
   - `npm --prefix apps/web run build`
   - `npm --prefix apps/web run test:e2e`
@@ -73,8 +73,8 @@ Work strictly in order, one task at a time.
 **Dependencies:** D27 complete.
 **Files:** `README.md`, `docs/VALIDATION.md`, `docs/EXPERIMENT_PROTOCOL.md`, `docs/MODEL_CARDS.md`.
 
-- [ ] **D28a (1.5 h):** Verify clean Windows three-terminal start/stop (API + worker + Vite UI), offline cached examples, offline ZIP report inspection, clean Git hygiene (no user data/artifacts/secrets), and 5-minute dashboard responsiveness/headroom check while running a training-only job (never reevaluating a consumed holdout).
-- [ ] **D28b (1 h):** Complete the 13-item P0 traceability & Definition of Done audit table in `docs/VALIDATION.md`, record actual tolerances/performance/limitations, and update `README.md` to reflect verified release status. Declare **G4 PASS** only when all 13 P0 requirements and Definition of Done evidence are recorded.
+- [x] **D28a (1.5 h):** Verify clean Windows three-terminal start/stop (API + worker + Vite UI), offline cached examples, offline ZIP report inspection, clean Git hygiene (no user data/artifacts/secrets), and 5-minute dashboard responsiveness/headroom check while running a training-only job (never reevaluating a consumed holdout).
+- [x] **D28b (1 h):** Complete the 13-item P0 traceability & Definition of Done audit table in `docs/VALIDATION.md`, record actual tolerances/performance/limitations, and update `README.md` to reflect verified release status. Declare **G4 PASS** only when all 13 P0 requirements and Definition of Done evidence are recorded.
 
 ---
 
@@ -94,7 +94,7 @@ Work strictly in order, one task at a time.
 | P0.10 Separate durable Windows worker | `test_job_repository.py`, `test_worker_spawn.py`, `test_worker_lifecycle.py`, `test_local_runtime.py`, `jobs.spec.ts`, `monitor.spec.ts` | Verified |
 | P0.11 Final refit, one-time holdout & audit | `test_refit.py`, `test_finalization.py`, `test_retention.py`, `finalization.spec.ts` + `D26a` demos | Verified |
 | P0.12 Full local dashboard & offline report | `test_reports.py`, all 5 Playwright specs + `tests/e2e/test_local_flow.py` | Verified |
-| P0.13 Critical tests, demos & docs | Full sequential `pytest` + Playwright + `D27–D28` | Pending D27–D28 |
+| P0.13 Critical tests, demos & docs | Full sequential `pytest` (`774 passed`) + Playwright (`56 passed`) + `D26–D28` | Verified (**G4 PASS**) |
 
 ## Key Decision Log
 

@@ -2,11 +2,11 @@
 
 **Fair comparisons. Reproducible experiments. Honest evaluation.**
 
-![Status: Days 1-26 complete](https://img.shields.io/badge/status-days_1--26_complete-16a34a?style=flat-square) ![Design: Local-first](https://img.shields.io/badge/design-local--first-2563eb?style=flat-square) ![Compute: CPU only](https://img.shields.io/badge/compute-CPU%20only-0f766e?style=flat-square)
+![Status: G4 PASS — Local Release](https://img.shields.io/badge/status-G4_PASS_local_release-16a34a?style=flat-square) ![Design: Local-first](https://img.shields.io/badge/design-local--first-2563eb?style=flat-square) ![Compute: CPU only](https://img.shields.io/badge/compute-CPU%20only-0f766e?style=flat-square)
 
 ModelArena is a local-first, CPU-only ML experimentation and evaluation platform for students and developers working with tabular data. It combines scikit-learn models and a PyTorch CPU MLP with leakage-safe cross-validation, locked one-time holdout evaluation, local MLflow tracking, and a React dashboard — with zero GPU, cloud, or paid LLM dependencies.
 
-> **Current status (2026-12-19):** Days 1–26 and Light G3 (`L-G3a` + `L-G3b` 27-trial CPU benchmark) are implemented and verified locally, including the ML core, classical & PyTorch CPU MLP CV, refit, one-time holdout gate, local MLflow tracking, offline ZIP reports, decoupled Windows worker, full React dashboard, complete cross-store deletion, both named end-to-end demos (`breast-cancer` and `california-housing`), and local E2E backend flow tests (`tests/e2e/test_local_flow.py`). Remaining before **G4** release: full sequential regression (`D27`) and final release audit (`D28`). See [docs/IMPLEMENTATION_PLAN.md](docs/IMPLEMENTATION_PLAN.md) and [docs/VALIDATION.md](docs/VALIDATION.md).
+> **Release status (2026-12-19 — Gate G4 PASS):** All 13 P0 requirements and Definition of Done criteria are implemented and verified on Windows CPU (`774` backend pytest + `56` Playwright E2E passed with `0` skips, clean frontend build, both named demos `breast-cancer` in `40.3s` and `california-housing` in `3m26s`, 27-trial Light G3 CPU benchmark, 5-minute 3-terminal live responsiveness/headroom check, offline ZIP reports, and clean Git hygiene). See [docs/VALIDATION.md](docs/VALIDATION.md) for full measured evidence and [docs/IMPLEMENTATION_PLAN.md](docs/IMPLEMENTATION_PLAN.md) for post-G4 P1/P2 backlog items.
 
 ## Why ModelArena
 
@@ -116,13 +116,13 @@ uv run --locked --no-sync pytest tests/e2e/test_local_flow.py -q
 # Frontend production build
 npm --prefix apps/web run build
 
-# Frontend Playwright E2E tests
+# Frontend Playwright E2E tests (install Chromium once if needed: npx --prefix apps/web playwright install chromium)
 npm --prefix apps/web run test:e2e
 ```
 
 ## Resource policy & limitations
 
-- **Resource defaults:** `T=4` compute threads (`MODELARENA_COMPUTE_THREADS` accepts `2`, `4`, or `6`), `4 GiB` execution-child RSS soft cap, `4 GiB` system free-RAM reserve, one active training job. Measured across 27 serial CPU trials in `L-G3b` (peak child RSS `396.65 MiB`, min available RAM `7.70 GiB`, max API p95 `51.79 ms`, wall medians within `2.1%` across `T=2/4/6`) and conservatively retained as **provisional** pending the `D28a` 5-minute live dashboard usability check.
+- **Resource defaults:** `T=4` compute threads (`MODELARENA_COMPUTE_THREADS` accepts `2`, `4`, or `6`), `4 GiB` execution-child RSS soft cap, `4 GiB` system free-RAM reserve, one active training job. Verified on Windows reference hardware (Ryzen 5 5500U, 15.33 GiB RAM) across 27 serial CPU trials (`L-G3b`: peak RSS `396.65 MiB`, min avail RAM `7.70 GiB`, max API p95 `51.79 ms`, medians within `2.1%` across `T=2/4/6`) and a 5-minute 3-terminal live training check (`D28a`: API p95 `16.92 ms`, UI p95 `3.93 ms`, min avail RAM `7.73 GiB`, peak worker tree RSS `785.55 MiB`); conservatively labelled **provisional** per `scripts/benchmark_policy.py`.
 - **Input bounds:** Initial upload cap 20 MB (`20,000,000` bytes) and `50,000` rows.
 - **Scope limits:** Independent tabular rows for binary classification and regression only. Multiclass, grouped/temporal splitting, multi-user operation, distributed training, cloud deployment, live inference hosting, and autonomous LLM agents are out of MVP scope.
 - **Docs:** See [docs/PROJECT_SPEC.md](docs/PROJECT_SPEC.md), [docs/EXPERIMENT_PROTOCOL.md](docs/EXPERIMENT_PROTOCOL.md), [docs/MODEL_CARDS.md](docs/MODEL_CARDS.md), [docs/IMPLEMENTATION_PLAN.md](docs/IMPLEMENTATION_PLAN.md), and [docs/VALIDATION.md](docs/VALIDATION.md).

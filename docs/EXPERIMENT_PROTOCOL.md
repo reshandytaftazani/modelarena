@@ -1,6 +1,6 @@
 # Experiment protocol
 
-This document describes implemented data, metric and training-only CV boundaries through Day 10. Durable tracking, candidate publication, final evaluation locks and final evaluation remain later work. The local split manifest is an integrity record, not a completed tracked experiment.
+> **Release status (2026-12-19 — Gate G4 PASS):** All MVP protocol boundaries below — including durable SQLite/MLflow tracking, candidate publication, one-time holdout finalization, offline ZIP reports, named demos (`D26`), 27-trial Light G3 CPU benchmark (`L-G3`), and full regression (`D27–D28`) — are implemented and verified. Historical milestone sections below retain their original Day-level scope notes; see [VALIDATION.md](VALIDATION.md) for complete G4 evidence.
 
 ## Configure before splitting
 
@@ -162,4 +162,4 @@ The following workload descriptions and policy requirements prepare Day 21. They
 3. **Workload BC-small-MLP:** Outer fold 0 of Breast Cancer training partition with inner early-stopping split, default 64/32 architecture, batch size 32, Adam optimizer ($1\times 10^{-3}$ learning rate), maximum 100 epochs, patience 10.
 4. **Policy Assertion — Fixed Model Seed:** **All thread scaling trials across $T \in \{2, 4, 6\}$ MUST use fixed `model_seed=42`.** Varying model seeds across thread counts would confound execution runtime and CPU utilization with stochastic model trajectory shifts.
 5. **Policy Assertion — Deterministic Rerun Tolerance:** Repeated runs under identical thread counts and settings require metric tolerance $\le 1\times 10^{-6}$ absolute or $\le 1\times 10^{-5}$ relative, with execution timings excluded.
-6. **Execution boundary:** Day 21 profiling and Gate 3 decisions remain strictly unexecuted and review-pending.
+6. **Execution status (2026-12-19):** Completed under Light G3 (`L-G3a` + `L-G3b`, 27/27 trials, `work_equivalence_audit.passed = true`); see [VALIDATION.md](VALIDATION.md) for measured medians, IQR, peak RSS, API latency, and conservative `provisional T=4 / 4.0 GiB` policy record.
