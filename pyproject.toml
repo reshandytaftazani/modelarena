@@ -1,9 +1,14 @@
+[build-system]
+requires = ["setuptools>=77.0"]
+build-backend = "setuptools.build_meta"
+
 [project]
 name = "modelarena"
-version = "0.1.0"
+version = "1.0.0"
 description = "Local CPU-only, leakage-safe tabular ML experimentation and evaluation platform"
 readme = "README.md"
-license = { file = "LICENSE" }
+license = "MIT"
+license-files = ["LICENSE"]
 requires-python = ">=3.12,<3.13"
 keywords = [
     "machine-learning",
@@ -16,10 +21,9 @@ keywords = [
     "fastapi",
 ]
 classifiers = [
-    "Development Status :: 4 - Beta",
+    "Development Status :: 5 - Production/Stable",
     "Intended Audience :: Developers",
     "Intended Audience :: Education",
-    "License :: OSI Approved :: MIT License",
     "Operating System :: OS Independent",
     "Programming Language :: Python :: 3.12",
     "Topic :: Scientific/Engineering :: Artificial Intelligence",
@@ -47,6 +51,9 @@ dev = [
     "mypy==2.5.0",
 ]
 
+[project.scripts]
+modelarena = "apps.cli:main"
+
 [project.urls]
 Homepage = "https://github.com/reshandytaftazani/modelarena"
 Repository = "https://github.com/reshandytaftazani/modelarena"
@@ -54,7 +61,11 @@ Issues = "https://github.com/reshandytaftazani/modelarena/issues"
 Changelog = "https://github.com/reshandytaftazani/modelarena/blob/main/CHANGELOG.md"
 
 [tool.uv]
-package = false
+package = true
+
+[tool.setuptools.packages.find]
+include = ["ml", "ml.*", "apps", "apps.api", "apps.api.*", "scripts"]
+exclude = ["tests", "tests.*", "apps.web", "apps.web.*"]
 
 [tool.uv.sources]
 torch = [{ index = "pytorch-cpu" }]
@@ -89,6 +100,7 @@ files = [
     "ml/contracts.py",
     "ml/evaluation/importance.py",
     "ml/evaluation/metrics.py",
+    "apps/cli.py",
     "apps/api/settings.py",
     "apps/api/console.py",
     "apps/api/security.py",

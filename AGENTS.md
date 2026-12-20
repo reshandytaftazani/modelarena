@@ -13,7 +13,7 @@ If sources conflict or are unclear, stop, name the conflict, and ask the owner. 
 
 - **MVP v0.1.0 (`Gate G4 PASS`, 2026-12-19; optimized & parity-hardened @ `3422330`):** Days 1–28 (core ML, classical & PyTorch CPU MLP CV, finalization, complete deletion, Light G3 benchmark, named demos, full regression, 3-terminal release verification, CPU/I/O/UI optimization, and fast-path parity hardening) are complete and verified.
 - **Retired subsystem (removed from `main`; preserved on local branch `archive/g3-admission` `302593c`):** OS-level Windows Host Admission (`admission*.py`, `provision_admission.py`, `tests/legacy_admission/`, `docs/archive/`). Per the 2026-12-19 owner decision, ModelArena uses **Light G3** (local SQLite/file locking for single-user execution). Do not reintroduce OS-level host admission.
-- **Post-G4 execution plan (`v0.1.x` → `v0.2.0` → `v1.0.0`):** Saved in `docs/IMPLEMENTATION_PLAN.md` alongside **Post-G4 Context Steering & Anti-Hallucination Guardrails**. Always read that section first, preserve all fast-path parity tests, and execute strictly **one task ID at a time** on owner request (Stage 1 `V01X-1`–`V01X-3` complete; next up Stage 2 `P1.2` unless the owner selects another ID).
+- **Post-G4 execution plan (`v0.1.x` → `v0.2.0` → `v1.0.0`):** **v1.0.0 complete & verified (2026-12-20)** — all Stages 1–3 (`V01X-1`–`V01X-3`, `P1.1`–`P1.5`, `P2.1`–`P2.2`, `V100-1`) are complete in `docs/IMPLEMENTATION_PLAN.md`. Always read **Post-G4 Context Steering & Anti-Hallucination Guardrails** first, preserve all fast-path parity tests, and execute future changes strictly **one task at a time** on owner request.
 
 ## Workflow (keep it straight and simple)
 

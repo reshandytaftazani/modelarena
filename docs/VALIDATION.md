@@ -393,3 +393,27 @@ Median CV time fell 16.03% on Housing and 11.08% on Bank. RF fit speedups were 2
 - Additional sequential runs covered portable export (33), CSV, validation, profile, importance and explainer (125), baseline, data flow, CV, refit and leakage (77), nested tuning (21) and multiclass worker/finalization cases (4 selected, 95 deselected). **260 passed, 0 failed, 0 skipped**. Dependency warnings came from Starlette/httpx and MLflow/SQLAlchemy.
 - Verified group separation, strict time ordering, actual fold-local preprocessor fit IDs, validation-only importance and rejection without random fallback. Spawned workers ran all five families and finalized grouped logistic and temporal CPU MLP. Reimported predictions reproduced holdout log loss within `1e-6`. SQLite v1–v8 fixtures migrated to v9 with jobs and scope records preserved. Default binary and regression config, manifest and payload digests matched the baseline at seeds 42 and 71.
 - `ruff check .`, `mypy` (9 core files), `uv lock --check` and `git diff --check` passed. UI unchanged. Frontend build, Playwright, full backend suite and named demos were not run.
+
+<a id="v100-1"></a>
+## 2026-12-20 — V100-1 public packaging & v1.0.0 release verification
+
+- Tested on Windows 11 CPU (AMD Ryzen 5 5500U 6C/12T, 15.33 GiB RAM, Python 3.12, `uv 0.13.5`, Node/npm), `main` at `7c29c06` plus local changes.
+- **Packaging & CLI entrypoint:**
+  - Added stdlib-only `modelarena` console script (`apps/cli.py`, registered under `[project.scripts]` in `pyproject.toml`) dispatching lazily to `run`, `server`, `worker`, `demo`, and `fetch-examples` without eager heavy ML imports.
+  - Updated `pyproject.toml` to `version = "1.0.0"`, PEP 639 SPDX `license = "MIT"` / `license-files = ["LICENSE"]`, `setuptools>=77.0` (`setuptools.build_meta`), explicit `[tool.setuptools.packages.find]`, `[tool.uv] package = true`, and `MANIFEST.in`; synced `uv.lock` (`modelarena` `0.1.0` → `1.0.0` editable, zero third-party dependency changes) and aligned `apps/web/package.json` + `apps/web/package-lock.json` to `1.0.0`.
+- **Sequential release verification gate (all run one at a time):**
+  1. `uv lock --check`: **passed** (`Resolved 113 packages in 1ms`).
+  2. `uv build`: **passed** (zero warnings) producing:
+     - `dist/modelarena-1.0.0-py3-none-any.whl`: `69` files, `246,218` bytes, `0` forbidden paths/extensions (`apps/`, `ml/`, `scripts/`, `modelarena-1.0.0.dist-info/` including `entry_points.txt` and `licenses/LICENSE`).
+     - `dist/modelarena-1.0.0.tar.gz`: `79` files, `232,445` bytes, `0` forbidden paths/extensions (excludes `data/`, `artifacts/`, `mlruns/`, `apps/web/`, `tests/`, `dist/`, `.venv/`, `*.db`, `*.sqlite*`, `*.csv`, `*.zip`).
+  3. `uv run --locked --no-sync ruff check .` & `uv run --locked --no-sync mypy`: **passed** (`All checks passed!`; `Success: no issues found in 10 source files`).
+  4. `uv run --locked --no-sync pytest tests/unit/test_cli.py -q`: **`11 passed, 0 failed, 0 skipped`** (`0.52s`).
+  5. `uv run --locked --no-sync pytest -q`: **`912 passed, 0 failed, 0 skipped`** in `925.72s` (`0:15:25`; `2` upstream Starlette/httpx and MLflow/SQLAlchemy deprecation warnings).
+  6. `npm --prefix apps/web run build`: **passed** (`modelarena-web@1.0.0`, `tsc && vite build`, `built in 7.74s`, total `13s`; initial JS chunk `85.21 kB` / `23.09 kB` gzip; `ExperimentExplanationPanel` `4.83 kB`).
+  7. `npm --prefix apps/web run test:e2e`: **`50 passed, 0 failed, 0 skipped`** in `3.2m` (`3m13s`, 1 Chromium worker; includes real-worker comparison, finalization, jobs, monitor, and upload specs).
+  8. Real end-to-end demos via `uv run --locked --no-sync modelarena demo --dataset <name>` (`T=4` / `4 GiB` provisional):
+     - `breast-cancer` (`569 × 31`, `f1`): **passed** (`35.514s` wall / `37s` CLI); CV winner `logistic` `0.9808 ± 0.0086` vs Dummy `0.7703` (`+0.2106`); holdout (`114` rows) `F1 = 0.9861`, `ROC-AUC = 0.9954`, `AP = 0.9971`, confusion matrix `[[41, 1], [1, 71]]`; verified offline ZIP (`70b66103...`) + MLflow + manifest checksums.
+     - `california-housing` (`20,640 × 9`, `rmse`): **passed** (`101.937s` wall / `1m44s` CLI); CV winner `hist_gradient_boosting` `0.4701 ± 0.0105` vs Dummy `1.1564` (`0.6863` gain; `random_forest = 0.5108`, `mlp = 0.5344`, `ridge = 0.7226`); holdout (`4,128` rows) `RMSE = 0.4620`, `MAE = 0.3074`, `R² = 0.8371`, `2,000` bounded residual pairs; verified offline ZIP (`102303ce...`) + MLflow + manifest checksums.
+     - `bank-marketing` (`45,211 × 17`, `duration` excluded, `average_precision`): **passed** (`136.615s` wall / `2m18s` CLI); CV winner `random_forest` `0.4441 ± 0.0109` vs Dummy `0.1170 ± 0.0001` (`+0.3271`; `hist_gradient_boosting = 0.4425`, `mlp = 0.4315`, `logistic = 0.4041`); holdout (`9,043` rows) `AP = 0.4537`, `ROC-AUC = 0.8041`, `F1 = 0.2995`, confusion matrix `[[7896, 89], [856, 202]]`; verified offline ZIP (`146878f7...`) + MLflow + manifest checksums.
+  9. `git diff --check` & Git hygiene: **passed** (`0` whitespace/conflict issues, `dist/` verified gitignored via `git check-ignore -v dist`, `0` tracked files under `data/`, `artifacts/`, `dist/`, `mlruns/`, `*.db`, or `*.sqlite*`).
+- **Release decision (`v1.0.0`):** All release gates passed (`962` automated tests with `0` failures and `0` skips, clean wheel/sdist build, and all three named demos verified). Ready for owner commit, tag `v1.0.0`, and publication.
