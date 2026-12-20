@@ -165,6 +165,33 @@ export interface Leaderboard {
   partition: string;
 }
 
+export type ExplanationSeverity = "info" | "warning" | "positive";
+
+export interface ExplanationSection {
+  key: string;
+  title: string;
+  severity: ExplanationSeverity;
+  summary: string;
+  details: string[];
+}
+
+export interface ExperimentExplanation {
+  schema_version: number;
+  experiment_id: string;
+  job_id: string | null;
+  task: TaskType;
+  primary_metric: string;
+  direction: "maximize" | "minimize";
+  engine: "rule_based" | "local_llm";
+  fallback_used: boolean;
+  fallback_reason: string | null;
+  partition_scope: "cross_validation_training" | "cross_validation_and_holdout";
+  holdout_disclosed: boolean;
+  headline: string;
+  sections: ExplanationSection[];
+  llm_narrative?: string | null;
+}
+
 export interface MetricValue {
   name: string;
   value: number | null;

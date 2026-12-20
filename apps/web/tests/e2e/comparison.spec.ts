@@ -1281,6 +1281,209 @@ test.describe("D24a: Mocked Leaderboard Tests", () => {
     await expect(predTable.locator(".actual-cell").first()).toHaveText("1.0000");
     await expect(predTable.locator(".pred-cell").first()).toHaveText("0.5000");
   });
+
+  test("(P2.1) [MOCKED] ExperimentExplanationPanel clears on 409 deletion pending, rejects mismatched identity, and resets local-LLM opt-in across experiments", async ({
+    page,
+  }) => {
+    const expA = "00000000-0000-0000-0000-000000000211";
+    const jobA = "00000000-0000-0000-0000-000000000212";
+    const expB = "00000000-0000-0000-0000-000000000213";
+    const jobB = "00000000-0000-0000-0000-000000000214";
+    const candA = "00000000-0000-0000-0000-000000000215";
+    const candB = "00000000-0000-0000-0000-000000000216";
+
+    let expADeletionPending = false;
+    const seenUrls: string[] = [];
+
+    await page.route(`**/api/v1/jobs/${jobA}`, async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        json: {
+          job_id: jobA,
+          experiment_id: expA,
+          kind: "cv",
+          state: "completed",
+          cancel_requested: false,
+          stage: "completed",
+          created_at: new Date().toISOString(),
+          updated_at: new Date().toISOString(),
+          heartbeat_at: null,
+          safe_error: null,
+          progress: null,
+        },
+      });
+    });
+
+    await page.route(`**/api/v1/jobs/${jobB}`, async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        json: {
+          job_id: jobB,
+          experiment_id: expB,
+          kind: "cv",
+          state: "completed",
+          cancel_requested: false,
+          stage: "completed",
+          created_at: new Date().toISOString(),
+          updated_at: new Date().toISOString(),
+          heartbeat_at: null,
+          safe_error: null,
+          progress: null,
+        },
+      });
+    });
+
+    await page.route(`**/api/v1/experiments/${expA}/leaderboard`, async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        json: {
+          experiment_id: expA,
+          job_id: jobA,
+          primary_metric: "rmse",
+          direction: "minimize",
+          partition: "cross_validation_training",
+          ranked: [
+            {
+              candidate_id: candA,
+              family: "ridge",
+              mean: 0.42,
+              std: 0.01,
+              mean_fit_seconds: 0.05,
+              baseline_delta: 0.58,
+              tied: false,
+            },
+          ],
+          unranked: [],
+        },
+      });
+    });
+
+    await page.route(`**/api/v1/experiments/${expB}/leaderboard`, async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        json: {
+          experiment_id: expB,
+          job_id: jobB,
+          primary_metric: "rmse",
+          direction: "minimize",
+          partition: "cross_validation_training",
+          ranked: [
+            {
+              candidate_id: candB,
+              family: "random_forest",
+              mean: 0.31,
+              std: 0.01,
+              mean_fit_seconds: 0.25,
+              baseline_delta: 0.69,
+              tied: false,
+            },
+          ],
+          unranked: [],
+        },
+      });
+    });
+
+    await page.route(`**/api/v1/experiments/${expA}/explanation*`, async (route) => {
+      seenUrls.push(route.request().url());
+      if (expADeletionPending) {
+        await route.fulfill({
+          status: 409,
+          contentType: "application/json",
+          json: { error: { code: "conflict", message: "Dataset deletion is pending", details: [], request_id: "req-409" } },
+        });
+        return;
+      }
+      await route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        json: {
+          schema_version: 1,
+          experiment_id: expA,
+          job_id: jobA,
+          task: "regression",
+          primary_metric: "rmse",
+          direction: "minimize",
+          engine: "rule_based",
+          fallback_used: false,
+          fallback_reason: null,
+          partition_scope: "cross_validation_training",
+          holdout_disclosed: false,
+          headline: "CV leader: ridge (rmse 0.4200 +/- 0.0100); holdout remains locked.",
+          sections: [
+            {
+              key: "ranking",
+              title: "Cross-Validation Ranking",
+              severity: "positive",
+              summary: "ridge leads CV.",
+              details: [],
+            },
+          ],
+          llm_narrative: null,
+        },
+      });
+    });
+
+    let returnMismatchForB = true;
+    await page.route(`**/api/v1/experiments/${expB}/explanation*`, async (route) => {
+      seenUrls.push(route.request().url());
+      await route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        json: {
+          schema_version: 1,
+          experiment_id: returnMismatchForB ? expA : expB,
+          job_id: returnMismatchForB ? jobA : jobB,
+          task: "regression",
+          primary_metric: "rmse",
+          direction: "minimize",
+          engine: "rule_based",
+          fallback_used: false,
+          fallback_reason: null,
+          partition_scope: "cross_validation_training",
+          holdout_disclosed: false,
+          headline: returnMismatchForB
+            ? "STALE_MISMATCH_HEADLINE"
+            : "CV leader: random_forest (rmse 0.3100 +/- 0.0100); holdout remains locked.",
+          sections: [],
+          llm_narrative: null,
+        },
+      });
+    });
+
+    // 1. Load expA -> displays rule-based headline
+    await page.goto(
+      `/?api=${encodeURIComponent(apiBaseUrl)}&token=${encodeURIComponent(sessionToken)}#jobId=${jobA}&experimentId=${expA}`,
+    );
+    await expect(page.locator("#explanation-headline")).toContainText("ridge");
+
+    // 2. Opt-in to local LLM while 409 deletion pending triggers -> clears stale commentary immediately
+    expADeletionPending = true;
+    await page.locator("#explanation-local-llm-btn").click();
+    await expect(page.locator("#experiment-explanation-card")).not.toBeVisible();
+
+    // 3. Navigate to expB with mismatched explanation payload -> opt-in must NOT carry over and mismatched identity must NOT render
+    await page.goto(
+      `/?api=${encodeURIComponent(apiBaseUrl)}&token=${encodeURIComponent(sessionToken)}#jobId=${jobB}&experimentId=${expB}`,
+    );
+    await expect(page.locator("#cv-leaderboard-card")).toBeVisible();
+    await expect(page.locator("#ranked-candidates-table [data-family='random_forest']")).toBeVisible();
+    await expect(page.locator("#experiment-explanation-card")).not.toBeVisible();
+    await expect(page.locator("body")).not.toContainText("STALE_MISMATCH_HEADLINE");
+    const expBUrls = seenUrls.filter((u) => u.includes(expB));
+    expect(expBUrls.length).toBeGreaterThan(0);
+    expect(expBUrls.every((u) => !u.includes("use_local_llm=true"))).toBe(true);
+
+    // 4. Load expB with matching identity -> commentary renders cleanly
+    returnMismatchForB = false;
+    await page.goto(
+      `/?api=${encodeURIComponent(apiBaseUrl)}&token=${encodeURIComponent(sessionToken)}#jobId=${jobB}&experimentId=${expB}`,
+    );
+    await expect(page.locator("#explanation-headline")).toContainText("random_forest");
+  });
 });
 
 test.describe("D24a: Real Worker Leaderboard Tests", () => {
@@ -1443,7 +1646,7 @@ test.describe("D24a: Real Worker Leaderboard Tests", () => {
     expect(allRequests.length).toBeGreaterThan(0);
 
     // Allowed backend API patterns:
-    // health, datasets, configurations, profile, experiments, jobs GET, leaderboard GET, candidates GET
+    // health, datasets, configurations, profile, experiments, jobs GET, leaderboard GET, explanation GET, candidates GET
     const allowedApiRegexes = [
       /\/health$/,
       /\/api\/v1\/datasets$/,
@@ -1453,6 +1656,7 @@ test.describe("D24a: Real Worker Leaderboard Tests", () => {
       /\/api\/v1\/experiments\/[^/]+\/jobs$/,
       /\/api\/v1\/jobs\/[^/]+$/,
       /\/api\/v1\/experiments\/[^/]+\/leaderboard$/,
+      /\/api\/v1\/experiments\/[^/]+\/explanation$/,
       /\/api\/v1\/candidates\/[^/]+$/,
     ];
 
@@ -1469,12 +1673,17 @@ test.describe("D24a: Real Worker Leaderboard Tests", () => {
 
       // For backend API requests, ensure they match only allowed routes
       if (url.startsWith(apiBaseUrl)) {
-        const urlPath = new URL(url).pathname;
+        const parsed = new URL(url);
+        const urlPath = parsed.pathname;
         const matched = allowedApiRegexes.some((regex) => regex.test(urlPath));
         expect(
           matched,
           `Request to backend path ${urlPath} must match allowed routes`,
         ).toBe(true);
+        if (/\/api\/v1\/experiments\/[^/]+\/explanation$/.test(urlPath)) {
+          expect(req.method).toBe("GET");
+          expect(parsed.searchParams.get("use_local_llm")).not.toBe("true");
+        }
       }
     }
   });
@@ -1663,6 +1872,7 @@ test.describe("D24a: Real Worker Leaderboard Tests", () => {
       /\/api\/v1\/experiments\/[^/]+\/jobs$/,
       /\/api\/v1\/jobs\/[^/]+$/,
       /\/api\/v1\/experiments\/[^/]+\/leaderboard$/,
+      /\/api\/v1\/experiments\/[^/]+\/explanation$/,
       /\/api\/v1\/candidates\/[^/]+$/,
     ];
 
@@ -1676,12 +1886,17 @@ test.describe("D24a: Real Worker Leaderboard Tests", () => {
       }
 
       if (url.startsWith(apiBaseUrl)) {
-        const urlPath = new URL(url).pathname;
+        const parsed = new URL(url);
+        const urlPath = parsed.pathname;
         const matched = allowedApiRegexes.some((regex) => regex.test(urlPath));
         expect(
           matched,
           `Request to backend path ${urlPath} must match allowed routes`,
         ).toBe(true);
+        if (/\/api\/v1\/experiments\/[^/]+\/explanation$/.test(urlPath)) {
+          expect(req.method).toBe("GET");
+          expect(parsed.searchParams.get("use_local_llm")).not.toBe("true");
+        }
       }
     }
   });

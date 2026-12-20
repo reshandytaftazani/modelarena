@@ -20,6 +20,11 @@ const CandidateInspection = lazy(() =>
     default: m.CandidateInspection,
   })),
 );
+const ExperimentExplanationPanel = lazy(() =>
+  import("./features/comparison/ExperimentExplanationPanel").then((m) => ({
+    default: m.ExperimentExplanationPanel,
+  })),
+);
 const FinalEvaluation = lazy(() =>
   import("./features/finalization/FinalEvaluation").then((m) => ({
     default: m.FinalEvaluation,
@@ -2731,6 +2736,25 @@ export function App(): React.JSX.Element {
             </CardContent>
           </Card>
         )}
+
+        {/* P2.1: Observed-Metric Commentary */}
+        {leaderboard &&
+          !leaderboardLoading &&
+          !leaderboardError &&
+          leaderboard.job_id !== null &&
+          (leaderboard.ranked.length > 0 ||
+            (leaderboard.unranked && leaderboard.unranked.length > 0)) && (
+            <Suspense fallback={null}>
+              <ExperimentExplanationPanel
+                key={`${leaderboard.experiment_id}:${leaderboard.job_id ?? ""}`}
+                experimentId={leaderboard.experiment_id}
+                jobId={leaderboard.job_id}
+                finalizationState={finalizationStatus?.state}
+                apiClient={stableApiClient}
+                token={token}
+              />
+            </Suspense>
+          )}
 
         {/* D24b: Candidate Inspection */}
         {leaderboard &&

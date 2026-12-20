@@ -20,6 +20,7 @@ from starlette.concurrency import run_in_threadpool
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from apps.api.database.repository import ConflictError, JobRecord, JobRepository, NotFoundError
+from apps.api.services.explanation import get_experiment_explanation
 from apps.api.services.leaderboard import Leaderboard, get_candidate, get_leaderboard
 from apps.api.services.datasets import MultipartUpload, UploadError, publish_upload, upload_root
 from apps.api.services.workflow import configuration, configure, create_experiment
@@ -165,6 +166,31 @@ class FinalizationInput(BaseModel):
 class FinalizationRetryInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
     idempotency_key: str = Field(min_length=1, max_length=200)
+
+
+class ExplanationSectionResponse(BaseModel):
+    key: str
+    title: str
+    severity: Literal["info", "warning", "positive"]
+    summary: str
+    details: list[str]
+
+
+class ExplanationResponse(BaseModel):
+    schema_version: int
+    experiment_id: str
+    job_id: str | None
+    task: TaskType
+    primary_metric: str
+    direction: Literal["maximize", "minimize"]
+    engine: Literal["rule_based", "local_llm"]
+    fallback_used: bool
+    fallback_reason: str | None
+    partition_scope: Literal["cross_validation_training", "cross_validation_and_holdout"]
+    holdout_disclosed: bool
+    headline: str
+    sections: list[ExplanationSectionResponse]
+    llm_narrative: str | None = None
 
 class HealthResponse(BaseModel):
     api_version: Literal["v1"]
@@ -446,6 +472,10 @@ def create_app(repository: JobRepository, *, session_token: str,
     @app.get("/api/v1/experiments/{experiment_id}/leaderboard", response_model=Leaderboard)
     def leaderboard(experiment_id: str):
         return asdict(get_leaderboard(repository, _opaque_id(experiment_id)))
+
+    @app.get("/api/v1/experiments/{experiment_id}/explanation", response_model=ExplanationResponse)
+    def experiment_explanation(experiment_id: str, use_local_llm: bool = False):
+        return get_experiment_explanation(repository, _opaque_id(experiment_id), use_local_llm=use_local_llm)
 
     @app.get("/api/v1/candidates/{candidate_id}", response_model=CandidateResponse)
     def candidate(candidate_id: str):

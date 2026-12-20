@@ -486,3 +486,175 @@ def test_create_experiment_fast_path_matches_prepare_experiment(tmp_path, monkey
     source.write_bytes(b"x,y\n999,999\n")
     with pytest.raises(ConflictError, match="identity"):
         workflow.create_experiment(repo_fast, cfg_id, "rmse", model_seed=101, limits=limits)
+
+
+def test_experiment_explanation_endpoint_rule_based_fallback_and_holdout_isolation(tmp_path, monkeypatch):
+    import urllib.error
+    import urllib.request
+    import ml.evaluation.explainer as explainer_mod
+    from tests.unit.test_reports import _create_cv_attempt, _create_final_bundle
+
+    repo, prepared, run, job = prepared_fixture(tmp_path, TaskType.BINARY_CLASSIFICATION)
+    app = create_app(repo, session_token=TOKEN)
+
+    # Explicit response model check + untouched existing leaderboard route
+    routes = {(route.path, method): route for route in app.routes if hasattr(route, "methods")
+              for method in route.methods}
+    assert routes[("/api/v1/experiments/{experiment_id}/explanation", "GET")].response_model is not None
+
+    # Default mode must NEVER trigger any network call
+    def forbid_network(*args, **kwargs):
+        raise AssertionError("Default explanation must make zero network calls")
+
+    monkeypatch.setattr(urllib.request, "urlopen", forbid_network)
+    monkeypatch.setattr(explainer_mod, "_open_loopback", forbid_network)
+
+    with TestClient(app, base_url="http://localhost:8000", headers={"X-ModelArena-Token": TOKEN}) as client:
+        # Unknown experiment -> 404
+        assert client.get("/api/v1/experiments/00000000-0000-0000-0000-000000000000/explanation").status_code == 404
+
+        # Before CV completes -> 200 with awaiting headline, zero holdout disclosure
+        pre_cv = client.get(f"/api/v1/experiments/{prepared.experiment_id}/explanation")
+        assert pre_cv.status_code == 200, pre_cv.text
+        pre_body = pre_cv.json()
+        assert pre_body["engine"] == "rule_based"
+        assert pre_body["job_id"] is None
+        assert pre_body["holdout_disclosed"] is False
+        assert pre_body["partition_scope"] == "cross_validation_training"
+
+        # Publish completed CV attempt (pre-finalization)
+        _create_cv_attempt(repo, prepared, run, candidate_family="dummy")
+
+        # Existing leaderboard schema remains 100% backward-compatible
+        lb = client.get(f"/api/v1/experiments/{prepared.experiment_id}/leaderboard").json()
+        assert set(lb.keys()) == {"experiment_id", "job_id", "primary_metric", "direction", "ranked", "unranked", "partition"}
+
+        # Never reads holdout result prior to finalization
+        monkeypatch.setattr(
+            repo,
+            "read_published_final_result",
+            lambda _scope_id: (_ for _ in ()).throw(AssertionError("Must not read holdout before finalization")),
+        )
+        post_cv_1 = client.get(f"/api/v1/experiments/{prepared.experiment_id}/explanation").json()
+        post_cv_2 = client.get(f"/api/v1/experiments/{prepared.experiment_id}/explanation").json()
+        assert post_cv_1 == post_cv_2
+        assert post_cv_1["job_id"] == job.job_id
+        assert post_cv_1["engine"] == "rule_based"
+        assert post_cv_1["fallback_used"] is False
+        assert post_cv_1["holdout_disclosed"] is False
+        assert post_cv_1["partition_scope"] == "cross_validation_training"
+        assert [s["key"] for s in post_cv_1["sections"]] == [
+            "ranking",
+            "baseline_delta",
+            "fold_variance",
+            "leakage_and_imbalance",
+            "holdout",
+        ]
+
+        # Opt-in local LLM with cloud model tag rejects before calling transport
+        monkeypatch.setenv("MODELARENA_LOCAL_LLM_MODEL", "gpt-oss:120b-cloud")
+        cloud_opt_in = client.get(f"/api/v1/experiments/{prepared.experiment_id}/explanation?use_local_llm=true")
+        assert cloud_opt_in.status_code == 200
+        assert cloud_opt_in.json()["fallback_used"] is True
+        assert cloud_opt_in.json()["fallback_reason"] == "invalid_local_llm_config"
+        monkeypatch.delenv("MODELARENA_LOCAL_LLM_MODEL", raising=False)
+
+        # Opt-in local LLM checks daemon GET /api/status BEFORE sending POST /api/generate:
+        # when daemon reports cloud.disabled=false, NO POST is ever sent.
+        import io as _io
+        import json as _json
+        daemon_calls: list[tuple[str, str]] = []
+
+        class _StatusResp(_io.BytesIO):
+            def __init__(self, data: bytes, url: str):
+                super().__init__(data)
+                self._url = url
+
+            def geturl(self):
+                return self._url
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+        def _cloud_enabled_daemon(req, timeout=None):
+            daemon_calls.append((req.get_method(), req.full_url))
+            if req.get_method() == "POST":
+                raise AssertionError("POST /api/generate must not be called when daemon cloud is enabled")
+            return _StatusResp(_json.dumps({"cloud": {"disabled": False}}).encode("utf-8"), req.full_url)
+
+        monkeypatch.setattr(explainer_mod, "_open_loopback", _cloud_enabled_daemon)
+        no_cloud_opt_in = client.get(f"/api/v1/experiments/{prepared.experiment_id}/explanation?use_local_llm=true")
+        assert no_cloud_opt_in.status_code == 200
+        nc_body = no_cloud_opt_in.json()
+        assert daemon_calls == [("GET", "http://127.0.0.1:11434/api/status")]
+        assert nc_body["engine"] == "rule_based"
+        assert nc_body["fallback_used"] is True
+        assert nc_body["fallback_reason"] == "local_llm_cloud_not_disabled"
+        assert nc_body["sections"] == post_cv_1["sections"]
+
+        # Opt-in local LLM with offline Ollama falls back cleanly to rule-based
+        monkeypatch.setattr(
+            explainer_mod,
+            "_open_loopback",
+            lambda _req, timeout=None: (_ for _ in ()).throw(urllib.error.URLError("Connection refused")),
+        )
+        opt_in = client.get(f"/api/v1/experiments/{prepared.experiment_id}/explanation?use_local_llm=true")
+        assert opt_in.status_code == 200
+        opt_body = opt_in.json()
+        assert opt_body["engine"] == "rule_based"
+        assert opt_body["fallback_used"] is True
+        assert opt_body["fallback_reason"] == "local_llm_unavailable"
+        assert opt_body["sections"] == post_cv_1["sections"]
+
+        # After one-time finalization -> holdout disclosed with actual holdout score (0.9100),
+        # and service projects only minimal aggregate metrics before calling explainer.
+        monkeypatch.undo()
+        monkeypatch.setattr(urllib.request, "urlopen", forbid_network)
+        monkeypatch.setattr(explainer_mod, "_open_loopback", forbid_network)
+        _create_final_bundle(repo, prepared, candidate_family="dummy")
+
+        import apps.api.services.explanation as explanation_svc
+        seen_final_payloads: list[dict | None] = []
+        orig_explain = explanation_svc.explain_experiment
+
+        def spy_explain(*args, **kwargs):
+            seen_final_payloads.append(kwargs.get("final_result"))
+            return orig_explain(*args, **kwargs)
+
+        monkeypatch.setattr(explanation_svc, "explain_experiment", spy_explain)
+        post_fin = client.get(f"/api/v1/experiments/{prepared.experiment_id}/explanation")
+        assert post_fin.status_code == 200
+        fin_body = post_fin.json()
+        assert fin_body["holdout_disclosed"] is True
+        assert fin_body["partition_scope"] == "cross_validation_and_holdout"
+        holdout_sec = next(s for s in fin_body["sections"] if s["key"] == "holdout")
+        assert "0.9100" in holdout_sec["summary"]
+        assert "0.9100" in fin_body["headline"]
+        assert len(seen_final_payloads) == 1 and seen_final_payloads[0] is not None
+        assert set(seen_final_payloads[0].keys()) == {"candidate_id", "primary_metric", "epoch_budget", "metrics"}
+        assert "confusion_matrix" not in seen_final_payloads[0]["metrics"]
+        assert "regression_residuals" not in seen_final_payloads[0]
+        assert "primary_score" not in seen_final_payloads[0]
+
+
+def test_experiment_explanation_respects_pending_deletion_conflict(tmp_path, monkeypatch):
+    from apps.api.services import retention
+    from tests.unit.test_reports import _create_cv_attempt
+
+    repo, prepared, run, _ = prepared_fixture(tmp_path, TaskType.REGRESSION)
+    _create_cv_attempt(repo, prepared, run, candidate_family="dummy")
+    app = create_app(repo, session_token=TOKEN)
+    with repo._connection() as db:
+        dataset_id = db.execute(
+            "SELECT dataset_id FROM configurations WHERE configuration_id="
+            "(SELECT configuration_id FROM experiments WHERE experiment_id=?)",
+            (prepared.experiment_id,),
+        ).fetchone()[0]
+    monkeypatch.setattr(retention, "_remove_file", lambda _: (_ for _ in ()).throw(PermissionError()))
+    with TestClient(app, base_url="http://localhost:8000", headers={"X-ModelArena-Token": TOKEN}) as client:
+        del_res = client.request("DELETE", f"/api/v1/datasets/{dataset_id}", json={"acknowledge": True})
+        assert del_res.status_code == 202 and del_res.json()["state"] == "deletion_pending"
+        assert client.get(f"/api/v1/experiments/{prepared.experiment_id}/explanation").status_code == 409

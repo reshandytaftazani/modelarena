@@ -32,6 +32,7 @@ import type {
   DatasetResponse,
   DeletionDisclosure,
   DeletionResponse,
+  ExperimentExplanation,
   ExperimentInput,
   ExperimentResponse,
   FinalizationInput,
@@ -244,6 +245,20 @@ export class ModelArenaClient {
   async getLeaderboard(experimentId: string): Promise<Leaderboard> {
     return this.request<Leaderboard>(
       `/api/v1/experiments/${experimentId}/leaderboard`,
+      {
+        method: "GET",
+      },
+    );
+  }
+
+  // GET /api/v1/experiments/{experiment_id}/explanation
+  async getExperimentExplanation(
+    experimentId: string,
+    useLocalLlm = false,
+  ): Promise<ExperimentExplanation> {
+    const query = useLocalLlm ? "?use_local_llm=true" : "";
+    return this.request<ExperimentExplanation>(
+      `/api/v1/experiments/${experimentId}/explanation${query}`,
       {
         method: "GET",
       },

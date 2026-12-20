@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **Observed-metric educational explainer (`P2.1`):** Pure stdlib `ml/evaluation/explainer.py` generating deterministic rule-based commentary over persisted CV/profile/split summaries (ranking, Dummy baseline delta, inter-fold variance, leakage/imbalance/duplicate warnings, state-aware holdout status, and post-finalization holdout metrics read strictly from `metrics.metrics` with pre-finalization zero-disclosure), optional opt-in local-only Ollama adapter (`127.0.0.1`/`localhost`, non-cloud models only, daemon `GET /api/status` `cloud.disabled === true` verified before any `POST /api/generate`, zero cloud APIs, graceful offline/protocol fallback), backward-compatible `GET /api/v1/experiments/{experiment_id}/explanation`, and lazy-loaded UI panel (`ExperimentExplanationPanel`).
+
 ### Changed
 - Random forests now build trees in parallel within the existing job process, using the frozen compute thread limit. BLAS and OpenMP stay at one thread during forest work. Predictions retain a fixed tree order for reproducible scores.
 - **Performance optimizations (CPU/I/O/IPC/UI):**
@@ -29,7 +32,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Validation-only permutation feature importance.
 - Trusted local model export/import with schema metadata and versioning.
 - UCI Bank Marketing mixed-type imbalanced integration example (excluding post-call `duration`).
-- Optional rule-based or local-only observed-metric explanation (no paid APIs).
 
 ## [0.1.0] - 2026-12-19
 

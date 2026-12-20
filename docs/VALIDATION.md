@@ -249,7 +249,6 @@
   7. `npm --prefix apps/web run build` → **passed** (`tsc && vite build`, `✓ built in 6.04s`, initial JS `84.58 kB` / `22.95 kB` gzip, lazy `CandidateInspection` `27.26 kB`).
 - **Not run in this session:** Full backend `pytest` suite, Playwright E2E (`npm --prefix apps/web run test:e2e`), and named demos (`scripts/demo.py`).
 
-
 ---
 
 ## 2026-12-20 — Stage 2 (`v0.2.0`) Task `P1.1`: Nested `RandomizedSearchCV` (`<= 12` Configs / Model)
@@ -341,3 +340,47 @@ Median CV time fell 16.03% on Housing and 11.08% on Bank. RF fit speedups were 2
 - Across valid trials, maximum sampled CV child RSS was 489.41 MiB, minimum available RAM 7.68 GiB, maximum system CPU p95 69.0%. At two combined loopback probes/s, maximum health and job-status p95 were 12.38 and 21.44 ms, slowest request 318.69 ms, zero failures or missed slots. One additional Bank baseline (120.465 s, slowest request 542.10 ms) missed a probe slot and was retained locally but excluded and repeated. A separate 40,000 × 199 synthetic binary RF fit/predict at T=4 peaked at 527.21 MiB process working set. The 4 GiB child RSS soft cap and T=4 remain provisional.
 - Separately ran `scripts.demo` once per dataset in isolated demo homes, with one final evaluation and verified offline ZIP each. Housing completed in **103.985 s**, HGB CV RMSE 0.470147230, holdout RMSE 0.462002108. Bank completed in **138.724 s**, RF CV AP 0.444106785, holdout AP 0.453682989 and ROC-AUC 0.804128784. Earlier full-demo observations were 110.182 s and 146.701 s respectively. The controlled comparison above uses fresh CV times only.
 - Raw console logs, isolated benchmark outputs and measurements remain local under ignored `artifacts/p15/`. No runtime data or models added to Git.
+
+<a id="p21"></a>
+## 2026-12-20 — P2.1 Observed-Metric Explainer (Rule-Based + Optional Local Ollama)
+
+- **Scope (`main` base `47a35b3`):**
+  - Added pure stdlib `ml/evaluation/explainer.py` (zero FastAPI/React/ML/cloud dependencies) consuming strictly persisted CV/profile/split manifests and (only when `finalization_state == "evaluated"`) verified finalization results. Generates 5 deterministic sections (`ranking`, `baseline_delta`, `fold_variance`, `leakage_and_imbalance`, `holdout`), rejects non-training profile partitions, never discloses holdout data prior to finalization (even if a payload is passed), and makes zero network calls by default.
+  - Added explicit opt-in loopback-only local Ollama adapter (`LocalLlmConfig`, strictly `http://127.0.0.1` or `http://localhost` with proxy bypass and redirect rejection) with graceful fallback to deterministic rule-based commentary when offline or returning invalid responses.
+  - Added read-only service `apps/api/services/explanation.py` and backward-compatible `GET /api/v1/experiments/{experiment_id}/explanation` (`?use_local_llm=false` default) in `apps/api/main.py` without altering any existing `/api/v1` response schemas.
+  - Added lazy-loaded UI panel `apps/web/src/features/comparison/ExperimentExplanationPanel.tsx` (`4.53 kB` / `1.79 kB` gzip chunk) wired into `apps/web/src/App.tsx`, `apps/web/src/lib/types.ts`, and `apps/web/src/lib/api.ts`.
+- **RED → GREEN & Sequential Verification (Windows CPU, Python 3.12.15):**
+  1. RED unit test `tests/unit/test_explainer.py`: failed on missing module (`ModuleNotFoundError`); RED API test `tests/integration/test_api.py -k explanation`: failed on missing route (`KeyError: ('/api/v1/experiments/{experiment_id}/explanation', 'GET')`).
+  2. `uv run --locked --no-sync pytest tests/unit/test_explainer.py tests/integration/test_api.py tests/integration/test_leaderboard.py -q` → **`50 passed, 0 failed, 0 skipped`** (`47.36s`; `20` explainer unit + `21` API + `9` leaderboard; Starlette/httpx & MLflow/SQLAlchemy deprecation warnings).
+  3. `npm --prefix apps/web run build` → **passed** (`tsc && vite build`, `5.81s`; `ExperimentExplanationPanel` split to `4.53 kB`, initial `index` chunk `85.17 kB`).
+  4. `uv run --locked --no-sync ruff check .` → **passed** (`All checks passed!`).
+  5. `uv run --locked --no-sync mypy` (`9` files) + `mypy --follow-imports=silent ml/evaluation/explainer.py apps/api/services/explanation.py` (`2` files) → **passed** (`0` issues).
+  6. `uv lock --check` → **passed** (`Resolved 113 packages in 1ms`); `git diff --check` → **passed** (exit `0`).
+- **Not run in this session:** Full backend `pytest` suite, Playwright E2E (`npm --prefix apps/web run test:e2e`), and named demos (`scripts/demo.py`).
+
+### 2026-12-20 — P2.1 independent review fixes
+
+- Addressed all 2 Blockers, 5 Should Fixes, and 2 Nits from independent review on `main` @ `47a35b3`:
+  - **Blocker 1 (holdout metric source):** `_extract_holdout_primary_metric()` now reads exclusively from `metrics.metrics` by primary metric name and preserves `null` + `reason`, never falling back to top-level `primary_score` (which holds the frozen CV mean in production worker payloads).
+  - **Blocker 2 (strict local-only Ollama):** Added `validate_local_llm_model()` rejecting cloud-tagged (`:cloud`, `-cloud`, etc.) and registry-pathed models, fail-closed `ollama_no_cloud` check requiring `OLLAMA_NO_CLOUD=1` (`fallback_reason="local_llm_cloud_not_disabled"`) before invoking transport, and rejection of Ollama responses containing `remote_host`/`remote_model`.
+  - **Should Fix 1–5 + Nits 1–2:** Evaluated directional shift sign before magnitude across maximize/minimize; replaced full `manifest_json` load with SQLite `json_extract` for `fold_count`/`fold_warning`, projected only aggregate final metrics (stripping `regression_residuals`, `confusion_matrix`, `primary_score`), and reused validated `get_leaderboard()`; differentiated `unselected`, `reserved`/`refitting`/`evaluating`, `retryable_pre_evaluation`, `locked_failed`, `consumed`, and `evaluated` with missing bundle; caught `http.client.HTTPException` (`IncompleteRead`) alongside `URLError`/`TimeoutError`/`OSError`; bound React `ExperimentExplanationPanel` local-LLM opt-in and response identity validation synchronously to `(experimentId, jobId)` and cleared stale commentary on 409/error; expanded unit zero-network guard to block `OpenerDirector.open`, `_open_loopback`, and `socket.create_connection`.
+- **RED → GREEN & Sequential Verification (Windows CPU, Python 3.12.15):**
+  1. RED unit test `tests/unit/test_explainer.py`: `18 failed, 12 passed` reproducing all findings.
+  2. `uv run --locked --no-sync pytest tests/unit/test_explainer.py tests/integration/test_api.py tests/integration/test_leaderboard.py -q` → **`60 passed, 0 failed, 0 skipped`** (`48.53s`; `30` explainer unit + `21` API + `9` leaderboard; Starlette/httpx & MLflow/SQLAlchemy deprecation warnings).
+  3. `npm --prefix apps/web run build` → **passed** (`tsc && vite build`, `5.85s`; `ExperimentExplanationPanel` lazy chunk `4.79 kB` / `1.92 kB` gzip).
+  4. `npm --prefix apps/web run test:e2e -- tests/e2e/comparison.spec.ts -g "D24a: Mocked Leaderboard Tests"` → **`10 passed, 0 failed, 0 skipped`** (`15.9s`, including new `P2.1` `ExperimentExplanationPanel` 409-clearing, mismatch-rejection, and opt-in-reset test).
+  5. `uv run --locked --no-sync ruff check .`, `uv run --locked --no-sync mypy` (`9` files), `uv run --locked --no-sync mypy --follow-imports=silent ml/evaluation/explainer.py apps/api/services/explanation.py` (`2` files), `uv lock --check`, and `git diff --check` → all **passed** (exit `0`).
+- **Not run in this session:** Full backend `pytest` suite, real-worker Playwright specs, named demos, and live Ollama daemon inference.
+
+### 2026-12-20 — P2.1 second independent review fixes
+
+- Resolved the remaining Blocker and real-worker Playwright regression on `main` @ `47a35b3`:
+  - **Blocker (daemon-side local-only verification):** Replaced API-process `OLLAMA_NO_CLOUD` env check with live loopback daemon verification `_verify_ollama_cloud_disabled()` calling `GET http://<loopback>/api/status` and requiring strict boolean `cloud.disabled is True` **before** sending any `POST /api/generate` prompt. Unavailable, malformed, or cloud-enabled status falls back deterministically to `rule_based` with zero `POST /api/generate` traffic.
+  - **Should Fix (real-worker Playwright route allowlists):** Added `GET /api/v1/experiments/{id}/explanation` to `allowedApiRegexes` in `(T2) REAL` and `(R1) REAL` of `apps/web/tests/e2e/comparison.spec.ts` while keeping all holdout/finalization prohibitions and asserting `use_local_llm=true` is never sent by default.
+- **RED → GREEN & Sequential Verification (Windows CPU, Python 3.12.15):**
+  1. RED unit test `tests/unit/test_explainer.py`: `13 failed, 21 passed` (`0.38s`) reproducing missing `GET /api/status` check.
+  2. `uv run --locked --no-sync pytest tests/unit/test_explainer.py tests/integration/test_api.py tests/integration/test_leaderboard.py -q` → **`64 passed, 0 failed, 0 skipped`** (`47.47s`; `34` explainer unit + `21` API + `9` leaderboard; Starlette/httpx & MLflow/SQLAlchemy deprecation warnings).
+  3. `npm --prefix apps/web run build` → **passed** (`tsc && vite build`, `5.57s`; `ExperimentExplanationPanel` lazy chunk `4.83 kB` / `1.93 kB` gzip).
+  4. `npm --prefix apps/web run test:e2e -- tests/e2e/comparison.spec.ts` → **`13 passed, 0 failed, 0 skipped`** (`41.3s`; `10` mocked + `3` real-worker tests including `(T2) REAL` and `(R1) REAL`).
+  5. `uv run --locked --no-sync ruff check .`, `uv run --locked --no-sync mypy` (`9` files), `uv run --locked --no-sync mypy --follow-imports=silent ml/evaluation/explainer.py apps/api/services/explanation.py` (`2` files), `uv lock --check`, and `git diff --check` → all **passed** (exit `0`).
+- **Not run in this session:** Full backend `pytest` suite, Playwright specs outside `comparison.spec.ts`, named demos, and live Ollama daemon inference.
