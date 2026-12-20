@@ -1,0 +1,63 @@
+{
+  "schema_version": 1,
+  "dataset_key": "bank-marketing",
+  "dataset_name": "UCI Bank Marketing (Full, Pre-Call)",
+  "csv_filename": "bank_marketing.csv",
+  "source": "https://archive.ics.uci.edu/static/public/222/bank+marketing.zip#bank.zip/bank-full.csv",
+  "requires_download": true,
+  "task_type": "binary_classification",
+  "target_column": "y",
+  "positive_label": "yes",
+  "excluded_columns": [
+    "duration"
+  ],
+  "exclusion_rationale": "Exclude post-call 'duration' to prevent target leakage in pre-call marketing prediction.",
+  "acknowledge_duplicates": true,
+  "features": [
+    { "name": "age", "dtype": "numeric" },
+    { "name": "job", "dtype": "categorical" },
+    { "name": "marital", "dtype": "categorical" },
+    { "name": "education", "dtype": "categorical" },
+    { "name": "default", "dtype": "categorical" },
+    { "name": "balance", "dtype": "numeric" },
+    { "name": "housing", "dtype": "categorical" },
+    { "name": "loan", "dtype": "categorical" },
+    { "name": "contact", "dtype": "categorical" },
+    { "name": "day", "dtype": "numeric" },
+    { "name": "month", "dtype": "categorical" },
+    { "name": "campaign", "dtype": "numeric" },
+    { "name": "pdays", "dtype": "numeric" },
+    { "name": "previous", "dtype": "numeric" },
+    { "name": "poutcome", "dtype": "categorical" }
+  ],
+  "primary_metric": "average_precision",
+  "metric_direction": "maximize",
+  "model_families": [
+    "dummy",
+    "logistic",
+    "random_forest",
+    "hist_gradient_boosting",
+    "mlp"
+  ],
+  "holdout_fraction": 0.2,
+  "cv_folds": 5,
+  "split_seed": 42,
+  "model_seed": 42,
+  "mlp_baseline": {
+    "hidden_dims": [64, 32],
+    "activation": "ReLU",
+    "optimizer": "Adam",
+    "learning_rate": 0.001,
+    "batch_size": 32,
+    "early_stopping_patience": 10,
+    "min_delta": 1e-6,
+    "max_epochs": 100,
+    "loss": "BCEWithLogitsLoss"
+  },
+  "resource_policy": {
+    "compute_threads": 4,
+    "memory_limit_gib": 4,
+    "child_rss_bytes": 4294967296,
+    "resource_policy_status": "provisional"
+  }
+}

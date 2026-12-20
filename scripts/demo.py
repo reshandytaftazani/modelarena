@@ -39,6 +39,7 @@ DEFAULT_DEMO_ROOT = REPO_ROOT / "artifacts" / "demos"
 DEFAULT_CONFIGS: dict[str, Path] = {
     "breast-cancer": REPO_ROOT / "experiments" / "configs" / "breast_cancer.json",
     "california-housing": REPO_ROOT / "experiments" / "configs" / "california_housing.json",
+    "bank-marketing": REPO_ROOT / "experiments" / "configs" / "bank_marketing.json",
 }
 
 EXPECTED_FAMILIES: dict[TaskType, tuple[str, ...]] = {
@@ -119,6 +120,17 @@ def load_demo_config(config_path: Path) -> tuple[dict[str, Any], DatasetConfig]:
         positive_label=cfg.get("positive_label"),
         acknowledge_duplicates=bool(cfg.get("acknowledge_duplicates", False)),
     )
+
+    raw_excluded = cfg.get("excluded_columns", [])
+    if not isinstance(raw_excluded, list) or any(
+        not isinstance(col, str) or not col.strip() for col in raw_excluded
+    ):
+        raise ValueError("Demo config excluded_columns must be a list of nonempty strings")
+    if len(set(raw_excluded)) != len(raw_excluded):
+        raise ValueError("Demo config excluded_columns must be unique")
+    selected_names = {col.name for col in feature_columns}
+    if any(col in selected_names or col == dataset_config.target for col in raw_excluded):
+        raise ValueError("Demo config excluded_columns must not overlap features or target_column")
 
     primary_metric = cfg.get("primary_metric")
     valid_metrics = EXPECTED_PRIMARY_DIRECTIONS[task]
@@ -297,6 +309,15 @@ def run_demo(
     finally:
         staged_csv.unlink(missing_ok=True)
 
+    declared_excluded = tuple(cfg.get("excluded_columns") or ())
+    if declared_excluded:
+        uploaded_columns = set(upload_info["columns"])
+        missing_excluded = [col for col in declared_excluded if col not in uploaded_columns]
+        if missing_excluded:
+            raise ValueError(
+                f"Uploaded dataset is missing declared excluded_columns: {missing_excluded}"
+            )
+
     # 2. Configure dataset, compute training-only profile, create immutable 80/20 + 5-fold split.
     config_info = configure(
         repository,
@@ -305,6 +326,13 @@ def run_demo(
         int(cfg["split_seed"]),
         limits,
     )
+    if declared_excluded:
+        profile_features = {f["name"] for f in config_info["profile"]["features"]}
+        leaked_excluded = [col for col in declared_excluded if col in profile_features]
+        if leaked_excluded:
+            raise RuntimeError(
+                f"Excluded columns unexpectedly appeared in training profile: {leaked_excluded}"
+            )
     if config_info["holdout_lock"] is not None:
         raise HoldoutScopeConsumedError(
             f"Holdout scope for '{dataset}' is already '{config_info['holdout_lock']}' in '{settings.app_home}'. "
@@ -496,6 +524,7 @@ def run_demo(
             "row_count": upload_info["row_count"],
             "column_count": len(upload_info["columns"]),
             "byte_count": upload_info["byte_count"],
+            "excluded_columns": list(declared_excluded),
         },
         "profile_training_only": {
             "partition": config_info["profile"]["partition"],

@@ -6,19 +6,24 @@ Housing, it also populates scikit-learn's default ``data_home`` cache so both
 ``scripts/demo.py`` and ``scripts/benchmark.py`` can run completely offline
 without a second download.
 
-Network downloads are NEVER performed automatically: ``california-housing``
-requires explicit ``--accept-download`` consent when not already cached.
+Network downloads are NEVER performed automatically: remote example datasets
+(``california-housing`` and ``bank-marketing``) require explicit
+``--accept-download`` consent when not already cached.
 """
 
 from __future__ import annotations
 
 import argparse
+import csv
 from datetime import datetime, timezone
+import io
 import json
 import os
 from pathlib import Path
 import sys
 from typing import Any
+import urllib.request
+import zipfile
 
 from ml.contracts import ResourceLimits
 from ml.data.csv_io import validate_csv
@@ -26,6 +31,28 @@ from ml.tracking.manifest import file_digest
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_CACHE_DIR = REPO_ROOT / "data" / "examples"
+
+BANK_MARKETING_URL = "https://archive.ics.uci.edu/static/public/222/bank+marketing.zip"
+BANK_MARKETING_COLUMNS: tuple[str, ...] = (
+    "age",
+    "job",
+    "marital",
+    "education",
+    "default",
+    "balance",
+    "housing",
+    "loan",
+    "contact",
+    "day",
+    "month",
+    "duration",
+    "campaign",
+    "pdays",
+    "previous",
+    "poutcome",
+    "y",
+)
+_MAX_REMOTE_BYTES = 20_000_000
 
 DATASET_SPECS: dict[str, dict[str, Any]] = {
     "breast-cancer": {
@@ -38,6 +65,12 @@ DATASET_SPECS: dict[str, dict[str, Any]] = {
         "csv_filename": "california_housing.csv",
         "manifest_filename": "california_housing.manifest.json",
         "source": "sklearn.datasets.fetch_california_housing",
+        "requires_download": True,
+    },
+    "bank-marketing": {
+        "csv_filename": "bank_marketing.csv",
+        "manifest_filename": "bank_marketing.manifest.json",
+        "source": f"{BANK_MARKETING_URL}#bank.zip/bank-full.csv",
         "requires_download": True,
     },
 }
@@ -112,6 +145,69 @@ def _load_california_housing_frame(
         return bunch.frame.copy(), resolved_home, True
 
 
+def _read_bounded(stream: Any, limit: int, label: str) -> bytes:
+    chunks: list[bytes] = []
+    total = 0
+    while True:
+        chunk = stream.read(min(65536, limit - total + 1))
+        if not chunk:
+            break
+        total += len(chunk)
+        if total > limit:
+            raise ValueError(f"{label} exceeds the {limit}-byte limit")
+        chunks.append(chunk)
+    return b"".join(chunks)
+
+
+def _load_bank_marketing_csv_text(*, accept_download: bool) -> tuple[str, bool]:
+    if not accept_download:
+        raise DownloadConsentRequiredError(
+            "UCI Bank Marketing is not cached locally and automatic downloads are disabled. "
+            "Re-run with explicit opt-in consent:\n"
+            "  uv run --locked python -m scripts.fetch_examples --dataset bank-marketing --accept-download"
+        )
+    if not BANK_MARKETING_URL.startswith("https://"):
+        raise ValueError("Remote dataset URL must use HTTPS")
+
+    request = urllib.request.Request(
+        BANK_MARKETING_URL,
+        headers={"User-Agent": "ModelArena/0.2 (+local-offline-cache)"},
+    )
+    with urllib.request.urlopen(request, timeout=60) as response:
+        outer_bytes = _read_bounded(response, _MAX_REMOTE_BYTES, "UCI Bank Marketing archive")
+
+    with zipfile.ZipFile(io.BytesIO(outer_bytes)) as outer_zip:
+        if "bank.zip" not in outer_zip.namelist():
+            raise ValueError("UCI Bank Marketing archive is missing bank.zip")
+        with outer_zip.open("bank.zip") as inner_entry:
+            inner_bytes = _read_bounded(inner_entry, _MAX_REMOTE_BYTES, "bank.zip")
+
+    with zipfile.ZipFile(io.BytesIO(inner_bytes)) as inner_zip:
+        if "bank-full.csv" not in inner_zip.namelist():
+            raise ValueError("UCI Bank Marketing bank.zip is missing bank-full.csv")
+        with inner_zip.open("bank-full.csv") as csv_entry:
+            raw_csv_bytes = _read_bounded(csv_entry, _MAX_REMOTE_BYTES, "bank-full.csv")
+
+    raw_text = raw_csv_bytes.decode("utf-8")
+    reader = csv.reader(io.StringIO(raw_text), delimiter=";", strict=True)
+    header = next(reader, None)
+    if header != list(BANK_MARKETING_COLUMNS):
+        raise ValueError("Unexpected UCI Bank Marketing CSV header")
+
+    out_buf = io.StringIO()
+    writer = csv.writer(out_buf, delimiter=",", lineterminator="\n")
+    writer.writerow(BANK_MARKETING_COLUMNS)
+    row_count = 0
+    for row in reader:
+        if len(row) != len(BANK_MARKETING_COLUMNS):
+            raise ValueError(f"Unexpected column count in UCI Bank Marketing row {row_count + 1}")
+        writer.writerow(row)
+        row_count += 1
+    if row_count == 0:
+        raise ValueError("UCI Bank Marketing CSV contains no data rows")
+    return out_buf.getvalue(), True
+
+
 def prepare_example_dataset(
     dataset: str,
     *,
@@ -158,15 +254,19 @@ def prepare_example_dataset(
         bunch = load_breast_cancer(as_frame=True)
         frame = bunch.frame.copy()
         frame["target"] = frame["target"].astype(int)
+        csv_text = frame.to_csv(index=False, lineterminator="\n")
         resolved_sklearn_home: str | None = None
         downloaded = False
-    else:
+    elif dataset == "california-housing":
         frame, resolved_sklearn_home, downloaded = _load_california_housing_frame(
             accept_download=accept_download,
             sklearn_data_home=sklearn_data_home,
         )
+        csv_text = frame.to_csv(index=False, lineterminator="\n")
+    else:
+        csv_text, downloaded = _load_bank_marketing_csv_text(accept_download=accept_download)
+        resolved_sklearn_home = None
 
-    csv_text = frame.to_csv(index=False, lineterminator="\n")
     _atomic_write_text(csv_path, csv_text)
 
     parsed = validate_csv(csv_path, ResourceLimits(), expected_root=resolved_dir)
@@ -211,7 +311,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--accept-download",
         action="store_true",
         default=False,
-        help="Explicit opt-in consent to download California Housing once if not cached.",
+        help="Explicit opt-in consent to download a remote example dataset once if not cached.",
     )
     parser.add_argument(
         "--cache-dir",

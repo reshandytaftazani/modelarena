@@ -293,3 +293,21 @@
 - B2 routes rejected bundles through `finish_job()`. Corrupting the staged model before publication made `run_once()` return a failed job with `locked_failed`, no result path, both lease fields cleared and exactly one authorized holdout read.
 - Sequential `uv run --locked --no-sync pytest ... -q` runs yielded **264 passed, 0 failed, 0 skipped**. Export/import passed 27 (64.37s), parity/API/reports 104 (69.03s), refit/finalization/leakage 97 (127.37s) and worker lifecycle/spawn 36 (57.17s).
 - Ruff, project mypy (9 files) and direct mypy on `model_export.py` passed. Starlette/httpx and MLflow/SQLAlchemy emitted deprecation warnings. Full backend, separate nested tuning, frontend build, Playwright and demos were not rerun.
+
+
+### 2026-12-20 — P1.4 UCI Bank Marketing mixed-type demo
+
+- **Scope (`main` base `b3f966e`):** Added opt-in offline preparation for `bank-marketing` in `scripts/fetch_examples.py` (bounded HTTPS download of UCI Dataset 222 `bank+marketing.zip#bank.zip/bank-full.csv`, strict 17-column header validation, deterministic semicolon-to-comma UTF-8 export with SHA-256 manifest, `--accept-download` consent required), frozen config `experiments/configs/bank_marketing.json` (15 mixed numeric/categorical features, explicit `excluded_columns: ["duration"]`, `primary_metric: "average_precision"`, `positive_label: "yes"`, `acknowledge_duplicates: true`), and `excluded_columns` contract verification in `scripts/demo.py`. Kept the locked 5-family closed registry (no unapproved model family added to `ml/models/classical.py`).
+- **RED → GREEN behavioral tests (`tests/unit/test_demo_scripts.py`):** Initial RED run failed `6 failed, 5 passed` (`5.76s`) on `bank-marketing` config contract, `excluded_columns` overlap rejection, opt-in download refusal, nested ZIP extraction/verification, missing-cache refusal, and missing-excluded-column rejection. GREEN run passed `11 passed, 0 failed, 0 skipped` (`5.55s`).
+- **End-to-end offline fetch & demo (`Windows CPU, Python 3.12.15, T=4 / 4 GiB provisional`):**
+  1. `uv run --locked python -m scripts.fetch_examples --dataset bank-marketing --accept-download` → **passed** (`13s`; `45,211` rows × `17` columns, `3,706,094` bytes, `raw_sha256: b44507c2...`, `canonical_sha256: ee7bc1e4...`).
+  2. `uv run --locked python -m scripts.demo --dataset bank-marketing` → **passed** (`146.701s`; `36,168` train / `9,043` holdout, `stratified_kfold` 5 folds, `duration` verified excluded from training profile/features):
+     - CV leaderboard (`average_precision`, maximize): `random_forest` `0.4441 ± 0.0109` (`+0.3271` vs Dummy), `hist_gradient_boosting` `0.4425 ± 0.0129`, `mlp` `0.4315 ± 0.0122` (5 fold curves, early stopping at epochs `7/6/9/9/6`), `logistic` `0.4041 ± 0.0117`, `dummy` `0.1170 ± 0.0001`.
+     - One-time holdout (`random_forest`, `9,043` rows): `average_precision = 0.4537`, `roc_auc = 0.8041`, `f1 = 0.2995` (`precision = 0.6942`, `recall = 0.1909`, confusion matrix `[[7896, 89], [856, 202]]`), 4-event audit trail, MLflow + manifest checksums, and verified offline ZIP report (`report_zip_sha256: 9726bf95...`).
+- **Sequential verification & static gates (`99 passed, 0 failed, 0 skipped`):**
+  1. `uv run --locked --no-sync pytest tests/unit/test_demo_scripts.py tests/unit/test_preprocessing.py tests/unit/test_mlp.py tests/unit/test_csv_io.py -q` → **`80 passed, 0 failed, 0 skipped`** (`8.44s`).
+  2. `uv run --locked --no-sync pytest tests/integration/test_api.py -q` → **`19 passed, 0 failed, 0 skipped`** (`27.18s`; Starlette/httpx & MLflow/SQLAlchemy deprecation warnings).
+  3. `uv run --locked --no-sync ruff check .` → **passed** (`All checks passed!`).
+  4. `uv run --locked --no-sync mypy` → **passed** (`Success: no issues found in 9 source files`).
+  5. `git diff --check` → **passed** (exit `0`).
+- **Not run in this session:** Full backend `pytest` suite, frontend build (`npm --prefix apps/web run build`), and Playwright E2E (`npm --prefix apps/web run test:e2e`).
