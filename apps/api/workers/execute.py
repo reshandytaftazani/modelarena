@@ -216,6 +216,7 @@ def child_main(
                 from time import perf_counter
                 from apps.api.database.repository import JobRepository, _now
                 from ml.evaluation.finalize import read_holdout, score_holdout, stage_final_bundle
+                from ml.training.model_export import export_model
                 from ml.training.refit import refit_selected
 
                 context, plan, candidate_result, fin, db_path = finalization_input
@@ -229,6 +230,8 @@ def child_main(
                 if checked.get("raise_before_evaluation"):
                     raise RuntimeError(str(checked["raise_before_evaluation"]))
                 model = refit_selected(context, plan, candidate_result, control=cancel_check)
+                # Freeze only training-derived state before requesting holdout access.
+                model_package = export_model(model)
                 if cancel_event is not None and cancel_event.is_set():
                     return
                 # Refit complete; request HoldoutCapability from supervisor
@@ -271,6 +274,7 @@ def child_main(
                 final_path, manifest_sha = stage_final_bundle(
                     child_repo.path.parent, fin["finalization_id"], fin["scope_id"],
                     capability.attempt_id, fin["candidate_id"], result_payload,
+                    model_package=model_package,
                 )
                 evaluation_channel.send(("staged", str(final_path), manifest_sha))
                 from threadpoolctl import threadpool_info

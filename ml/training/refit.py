@@ -383,13 +383,18 @@ def _artifact_digest(path: Path) -> str:
     return digest.hexdigest()
 
 
-def save_internal_artifact(private_root: Path, model: TrustedModel) -> InternalArtifact:
-    """Write locally generated objects only; no external artifact is accepted."""
+def verify_live_model(model: TrustedModel) -> None:
+    """Require the original objects issued by refit_selected in this process."""
     if not isinstance(model, TrustedModel):
         raise TypeError("Live locally refitted model required")
     if not hmac.compare_digest(model._tag, _model_tag(model.model, model.preprocessor, model.plan,
                                                      model.train_row_ids_sha256, model.training_loss, model.fit_seconds)):
         raise PermissionError("Unknown live model origin")
+
+
+def save_internal_artifact(private_root: Path, model: TrustedModel) -> InternalArtifact:
+    """Write locally generated objects only; no external artifact is accepted."""
+    verify_live_model(model)
     root = Path(private_root).resolve()
     root.mkdir(parents=True, exist_ok=True)
     identifier = uuid4().hex

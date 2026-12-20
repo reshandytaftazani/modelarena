@@ -269,3 +269,27 @@
   8. `uv run --locked --no-sync pytest tests/integration/test_finalization.py -q` → **`59 passed, 0 failed, 0 skipped`** (`118.54s`).
 - **Warnings** — Starlette TestClient/httpx and MLflow/SQLAlchemy deprecations. Git reported CRLF to LF normalization for `apps/api/database/repository.py`.
 - **Not run in this session:** Full backend `pytest` suite, frontend build (`npm --prefix apps/web run build`), Playwright E2E (`npm --prefix apps/web run test:e2e`), and named demos (`scripts/demo.py`).
+
+### 2026-12-20 — P1.3 trusted local model export and import
+
+- The worker snapshots the training-only refit before requesting holdout access. The final bundle pins the SHA-256 of the JSON model manifest. Save the bytes and trusted `X-ModelArena-SHA256` from authenticated `GET /api/v1/experiments/{experiment_id}/model` separately. Use `ml.training.model_export.import_model(package_bytes, expected_sha256).predict(rows)` in schema order for positive-label probabilities or regression values. Earlier finalizations without a model return 404 and are never rerun.
+- **Security boundary:** Export/import uses a closed versioned JSON format without `pickle`/`joblib` deserialization. Provenance metadata and SHA-256 checksums verify integrity for known ModelArena packages and never make pickle files from unknown or untrusted sources safe to load.
+- **Independent review fixes (B1, B2, S1, S2, N1):**
+  - `B1` covered pure-numeric Ridge targets at `1e10` scale across 4, 11 and 30 numeric features. The second review extended coverage to categorical inputs.
+  - `B2`: Verified every artifact declared in `manifest["artifact_sha256"]` (including `model.json` presence, non-symlink path, size cap, and SHA-256) in both `JobRepository.publish_finalization()` and `_try_recover_staged_final_bundle()`, failing closed (`locked_failed`) on corrupt/missing `model.json` while keeping legacy bundles without `model.json` compatible.
+  - `S1`: Enforced `[0, 1]` probability bounds in `import_model()` for binary classification `dummy` constants and `random_forest` tree values even with a matching checksum.
+  - `S2`: Narrowed estimator types, numpy boolean checks, and numeric guards in `ml/training/model_export.py` so `mypy --follow-imports=silent ml/training/model_export.py` passes with 0 errors.
+- RED reproduced B1 (`3 failed` on 4/11/30 pure-numeric `1e10` Ridge parity), S1 (`2 failed` on `-0.1`/`1.5` binary probabilities), and B2 (`2 failed` on corrupt/missing `model.json` publication/recovery).
+- First review fixes yielded **223 passed, 0 failed, 0 skipped** on Windows CPU (Python 3.12.15).
+  - `test_model_export.py` — `22 passed, 0 failed, 0 skipped` (`41.86s`).
+  - `test_mlp.py`, `test_csv_io.py`, `test_preprocessing.py`, `test_reports.py`, `test_api.py` — `104 passed, 0 failed, 0 skipped` (`63.40s`).
+  - `test_refit.py`, `test_finalization.py`, `test_holdout_gate.py`, `test_mlp_leakage.py`, `test_importance_leakage.py` — `97 passed, 0 failed, 0 skipped` (`130.52s`).
+- Static checks: `uv run --locked --no-sync ruff check .` (`All checks passed!`), `uv run --locked --no-sync mypy` (`Success: no issues found in 9 source files`), and `uv run --locked --no-sync mypy --follow-imports=silent ml/training/model_export.py` (`Success: no issues found in 1 source file`). Starlette/httpx and MLflow/SQLAlchemy emitted deprecation warnings. Full backend suite, frontend build, Playwright E2E, and demos were not run.
+
+### 2026-12-20 — P1.3 second review
+
+- RED reproduced three constant-category Ridge mismatches and an uncaught checksum error in a spawned worker (`4 failed, 4 passed, 19 deselected`).
+- B1 preserves F-order for multiple numeric features with zero or one one-hot column. All seven large-target Ridge cases passed at `rtol=0, atol=1e-6`.
+- B2 routes rejected bundles through `finish_job()`. Corrupting the staged model before publication made `run_once()` return a failed job with `locked_failed`, no result path, both lease fields cleared and exactly one authorized holdout read.
+- Sequential `uv run --locked --no-sync pytest ... -q` runs yielded **264 passed, 0 failed, 0 skipped**. Export/import passed 27 (64.37s), parity/API/reports 104 (69.03s), refit/finalization/leakage 97 (127.37s) and worker lifecycle/spawn 36 (57.17s).
+- Ruff, project mypy (9 files) and direct mypy on `model_export.py` passed. Starlette/httpx and MLflow/SQLAlchemy emitted deprecation warnings. Full backend, separate nested tuning, frontend build, Playwright and demos were not rerun.

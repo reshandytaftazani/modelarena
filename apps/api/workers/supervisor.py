@@ -259,10 +259,18 @@ class WorkerSupervisor:
                 if not self._staged_finalization and self.last_result:
                     self._staged_finalization = (self.last_result["result_path"], self.last_result["result_checksum"], self.last_result["finalization_id"])
                 result_path, result_checksum, finalization_id = self._staged_finalization
-                return self.repository.publish_finalization(
-                    self.owner, job.job_id, attempt_id, finalization_id, result_path, result_checksum,
-                    telemetry=telemetry,
-                )
+                try:
+                    return self.repository.publish_finalization(
+                        self.owner, job.job_id, attempt_id, finalization_id, result_path, result_checksum,
+                        telemetry=telemetry,
+                    )
+                except ConflictError:
+                    raise
+                except (ValueError, OSError):
+                    # Let finish_job lock the scope and release the lease without recovering a rejected bundle.
+                    logger.warning("Final bundle validation failed for job %s", job.job_id)
+                    self.last_result = None
+                    outcome = _Outcome("failed", "failed", "supervisor_error")
             else:
                 return self._finalization_terminal(job, attempt_id, outcome)
         if outcome.state == "completed" and self.workload == "classical":

@@ -17,9 +17,49 @@ import re
 from typing import Any
 import zipfile
 
-from apps.api.database.repository import JobRepository, NotFoundError, _now
+from apps.api.database.repository import ConflictError, JobRepository, NotFoundError, _now
 from apps.api.services.leaderboard import _ensure_available
+from ml.contracts import ResourceLimits
 from ml.tracking.manifest import canonical_bytes, digest_bytes
+
+
+def read_model_package(repository: JobRepository, experiment_id: str) -> tuple[bytes, str]:
+    """Read a separate, verified snapshot from this experiment's published attempt."""
+    reference = repository.register_report_reference(experiment_id)
+    try:
+        with repository._connection() as db:
+            fin = db.execute(
+                "SELECT * FROM finalizations WHERE experiment_id=? AND state='evaluated'",
+                (experiment_id,),
+            ).fetchone()
+        if fin is None:
+            raise NotFoundError("No finalized model")
+        folder = repository.path.parent.resolve() / "final" / fin["scope_id"] / fin["attempt_id"]
+        if folder != Path(fin["result_path"]) or folder.resolve() != folder:
+            raise ValueError("Invalid final bundle location")
+        for name in ("manifest.json", "results.json", "model.json"):
+            if (folder / name).resolve() != folder / name:
+                raise ValueError("Unsafe bundle member")
+        repository.read_published_final_result(fin["scope_id"])
+        manifest = (folder / "manifest.json").read_bytes()
+        if digest_bytes(manifest) != fin["result_checksum"]:
+            raise ValueError("Manifest checksum mismatch")
+        checksum = json.loads(manifest)["artifact_sha256"].get("model.json")
+        if checksum is None:  # Finalizations predating P1.3 have no persisted model.
+            raise NotFoundError("No exported model")
+        path = folder / "model.json"
+        size = path.stat().st_size
+        if not 0 < size <= ResourceLimits().preprocessing_bytes:
+            raise ValueError("Invalid model size")
+        with path.open("rb") as stream:
+            package = stream.read(size + 1)
+        if len(package) != size or digest_bytes(package) != checksum:
+            raise ValueError("Model checksum mismatch")
+        return package, checksum
+    except (OSError, ValueError, TypeError, KeyError, AttributeError):
+        raise ConflictError("Invalid model bundle") from None
+    finally:
+        repository.release_report_reference(reference)
 
 
 def _h(value: object) -> str:

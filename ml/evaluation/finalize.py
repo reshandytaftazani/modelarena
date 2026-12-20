@@ -123,7 +123,7 @@ def score_holdout(model, view: HoldoutView, task: TaskType) -> tuple[MetricBundl
 
 
 def stage_final_bundle(home: Path, finalization_id: str, scope_id: str, attempt_id: str,
-                       candidate_id: str, final_result: dict) -> tuple[Path, str]:
+                       candidate_id: str, final_result: dict, *, model_package: bytes | None = None) -> tuple[Path, str]:
     """Atomically stage the complete checksummed final result bundle."""
     root = Path(home).resolve() / "final" / scope_id
     root.mkdir(parents=True, exist_ok=True)
@@ -131,12 +131,14 @@ def stage_final_bundle(home: Path, finalization_id: str, scope_id: str, attempt_
     final = root / attempt_id
     staging.mkdir(parents=True, exist_ok=True)
 
-    results_bytes = canonical_bytes(final_result)
-    results_sha = digest_bytes(results_bytes)
-    with (staging / "results.json").open("xb") as s:
-        s.write(results_bytes)
-        s.flush()
-        os.fsync(s.fileno())
+    artifacts = {"results.json": canonical_bytes(final_result)}
+    if model_package is not None:
+        artifacts["model.json"] = model_package
+    for name, content in artifacts.items():
+        with (staging / name).open("xb") as s:
+            s.write(content)
+            s.flush()
+            os.fsync(s.fileno())
 
     manifest = {
         "schema_version": 1,
@@ -145,7 +147,7 @@ def stage_final_bundle(home: Path, finalization_id: str, scope_id: str, attempt_
         "scope_id": scope_id,
         "attempt_id": attempt_id,
         "candidate_id": candidate_id,
-        "artifact_sha256": {"results.json": results_sha},
+        "artifact_sha256": {name: digest_bytes(content) for name, content in artifacts.items()},
     }
     manifest_bytes = canonical_bytes(manifest)
     manifest_sha = digest_bytes(manifest_bytes)

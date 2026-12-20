@@ -1228,15 +1228,15 @@ class JobRepository:
                 raise ValueError("Invalid final bundle location")
             manifest_file = folder / "manifest.json"
             results_file = folder / "results.json"
-            if not manifest_file.exists() or not results_file.exists():
+            if (not manifest_file.is_file() or manifest_file.is_symlink()
+                    or manifest_file.resolve() != folder.resolve() / "manifest.json"):
                 raise ValueError("Incomplete final result bundle")
             if file_digest(manifest_file) != result_checksum:
                 raise ValueError("Final bundle manifest checksum mismatch")
             manifest = json.loads(manifest_file.read_text(encoding="utf-8"))
             if manifest.get("schema_version") != 1 or manifest.get("origin") != "modelarena-final-v1":
                 raise ValueError("Invalid final bundle manifest metadata")
-            if file_digest(results_file) != manifest["artifact_sha256"]["results.json"]:
-                raise ValueError("Final bundle results checksum mismatch")
+            self._verify_final_bundle_artifacts(folder, manifest)
             if (manifest.get("finalization_id") != finalization_id or manifest.get("attempt_id") != attempt_id
                     or manifest.get("scope_id") != fin["scope_id"] or manifest.get("candidate_id") != fin["candidate_id"]):
                 raise ValueError("Final bundle metadata does not match finalization attempt")
@@ -1257,6 +1257,26 @@ class JobRepository:
             _audit(db, "worker", finalization_id, "finalization_evaluated")
             _audit(db, "worker", job_id, "job_completed")
             return _record(db.execute("SELECT * FROM jobs WHERE job_id=?", (job_id,)).fetchone())
+
+    @staticmethod
+    def _verify_final_bundle_artifacts(folder: Path, manifest: dict) -> None:
+        from ml.tracking.manifest import file_digest
+        artifacts = manifest.get("artifact_sha256")
+        if (not isinstance(artifacts, dict) or "results.json" not in artifacts
+                or not set(artifacts) <= {"results.json", "model.json"}):
+            raise ValueError("Invalid final bundle artifact manifest")
+        expected_folder = folder.resolve()
+        max_model_bytes = ResourceLimits().preprocessing_bytes
+        for name, expected_sha in artifacts.items():
+            if not isinstance(expected_sha, str):
+                raise ValueError(f"Invalid final bundle checksum for {name}")
+            member = folder / name
+            if not member.is_file() or member.is_symlink() or member.resolve() != expected_folder / name:
+                raise ValueError(f"Incomplete final result bundle: {name}")
+            if name == "model.json" and not 0 < member.stat().st_size <= max_model_bytes:
+                raise ValueError("Final bundle model size out of bounds")
+            if file_digest(member) != expected_sha:
+                raise ValueError(f"Final bundle {name} checksum mismatch")
 
     def read_published_final_result(self, scope_id: str) -> dict:
         """Read and verify the published final result for the evaluation scope."""
@@ -1304,7 +1324,8 @@ class JobRepository:
             return False
         manifest_file = candidate_dir / "manifest.json"
         results_file = candidate_dir / "results.json"
-        if not manifest_file.exists() or not results_file.exists():
+        if (not manifest_file.is_file() or manifest_file.is_symlink()
+                or manifest_file.resolve() != candidate_dir.resolve() / "manifest.json"):
             return False
         try:
             manifest_sha = file_digest(manifest_file)
@@ -1315,8 +1336,7 @@ class JobRepository:
                     or fin["attempt_id"] != attempt_id or manifest.get("scope_id") != fin["scope_id"]
                     or manifest.get("candidate_id") != fin["candidate_id"]):
                 return False
-            if file_digest(results_file) != manifest.get("artifact_sha256", {}).get("results.json"):
-                return False
+            self._verify_final_bundle_artifacts(candidate_dir, manifest)
             try:
                 results_payload = json.loads(results_file.read_text(encoding="utf-8"))
             except Exception:

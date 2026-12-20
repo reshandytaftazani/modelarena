@@ -25,7 +25,7 @@ from apps.api.services.datasets import MultipartUpload, UploadError, publish_upl
 from apps.api.services.workflow import configuration, configure, create_experiment
 from apps.api.services.retention import deletion_disclosure, request_deletion
 from apps.api.services.finalization import get_finalization_status, reserve, retry
-from apps.api.services.reports import _build_report
+from apps.api.services.reports import _build_report, read_model_package
 from apps.api.workers.presence import worker_status
 from apps.api.security import RequestContextMiddleware, error_response
 from ml.contracts import (DEFAULT_TUNING_INNER_FOLDS, MAX_TUNING_CONFIGS, MAX_TUNING_INNER_FOLDS,
@@ -305,6 +305,8 @@ def create_app(repository: JobRepository, *, session_token: str,
         if origin:
             response.headers["Access-Control-Allow-Origin"] = origin
             response.headers["Access-Control-Expose-Headers"] = "X-Request-ID"
+            if "X-ModelArena-SHA256" in response.headers:
+                response.headers["Access-Control-Expose-Headers"] += ", X-ModelArena-SHA256"
             response.headers["Vary"] = "Origin"
         response.headers["Cache-Control"] = "no-store"
         return response
@@ -499,6 +501,14 @@ def create_app(repository: JobRepository, *, session_token: str,
             return _error(422, "invalid_request")
         job = await run_in_threadpool(retry, repository, experiment_id, body.idempotency_key)
         return await run_in_threadpool(_job, repository, job)
+
+    @app.get("/api/v1/experiments/{experiment_id}/model", response_class=Response)
+    def download_model(experiment_id: str):
+        package, checksum = read_model_package(repository, _opaque_id(experiment_id))
+        return Response(package, media_type="application/json", headers={
+            "Content-Disposition": 'attachment; filename="modelarena-model.json"',
+            "X-ModelArena-SHA256": checksum,
+        })
 
     @app.get("/api/v1/experiments/{experiment_id}/report")
     async def get_report_route(experiment_id: str):
