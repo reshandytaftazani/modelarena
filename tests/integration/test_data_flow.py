@@ -25,7 +25,7 @@ from ml.training.cv import evaluate_candidate
 def source(tmp_path, task, *, duplicates=False):
     path = tmp_path / "mixed.csv"
     rows = [f"{i if i else ''},group-{i % 3},{'yes' if i % 5 == 0 else 'no'}"
-            if task == TaskType.BINARY_CLASSIFICATION else f"{i if i else ''},group-{i % 3},{i * 1.5}"
+            if task == TaskType.BINARY_CLASSIFICATION else f"{i if i else ''},group-{i % 3},{i % 3 if task == TaskType.MULTICLASS else i * 1.5}"
             for i in range(100)]
     if duplicates:
         rows[1] = rows[0]  # full-row repeat

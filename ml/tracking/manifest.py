@@ -1,6 +1,5 @@
 """Canonical JSON and honest execution provenance for private CV bundles."""
 
-from dataclasses import asdict
 import hashlib
 from importlib.metadata import PackageNotFoundError, version
 import json
@@ -68,7 +67,7 @@ def make_manifest(job, context, run, dataset: dict, candidates: list, telemetry:
     )
     return {"schema_version": 1, "scope": "training_cv_only", "job_id": job.job_id,
             "attempt_id": job.attempt_id, "experiment_id": job.experiment_id,
-            "dataset": dataset, "dataset_config": asdict(context.training.config),
+            "dataset": dataset, "dataset_config": context.training.config.to_dict(),
             "split": {"manifest_sha256": split.manifest_sha256, "split_seed": split.split_seed,
                       "train_sha256": split.train_sha256, "holdout_sha256": split.holdout_sha256,
                       "algorithm": split.algorithm, "fold_reason": split.fold_reason, "folds": folds},

@@ -23,14 +23,14 @@ from ml.contracts import (
     FoldTuningResult, HyperparamValue, MetricSummary, ResourceLimits, RunConfig,
     TaskType, TrainingContext, TrainingView, TuningConfig, TuningTrial,
 )
-from ml.data.splits import _config_digest, verify_manifest
+from ml.data.splits import _config_digest, protocol_search_pairs, verify_manifest
 from ml.evaluation.importance import (
     DEFAULT_IMPORTANCE_REPEATS,
     MAX_IMPORTANCE_REPEATS,
     aggregate_permutation_importance,
     compute_fold_permutation_importance,
 )
-from ml.evaluation.metrics import metric_direction, oof_diagnostics, score_predictions
+from ml.evaluation.metrics import METRICS, metric_direction, oof_diagnostics, score_predictions
 from ml.models.classical import (
     classical_param_space, make_classical, model_families, model_thread_limits, ordered_scoring,
     validate_classical_params,
@@ -89,7 +89,7 @@ def _subset_positions(view: TrainingView, indices: np.ndarray) -> TrainingView:
         tuple(view.row_ids[i] for i in pos),
         tuple(view.rows[i] for i in pos),
         tuple(view.targets[i] for i in pos),
-        view.label_mapping,
+        view.label_mapping, tuple(view.groups[i] for i in pos) if view.groups else (),
     )
 
 
@@ -159,12 +159,15 @@ def _inner_cv_splits(
 ) -> tuple[int, list[tuple[np.ndarray, np.ndarray]]]:
     """Select the largest feasible inner fold count <= requested_folds on fit rows only."""
     task = fit.config.task
+    if fit.config.split_protocol:
+        pairs = protocol_search_pairs(fit.config, fit.groups, fit.targets, requested_folds)
+        return len(pairs), pairs
     y = np.asarray(fit.targets)
     n_rows = len(y)
     dummy_x = np.zeros((n_rows, 1), dtype=np.int8)
     for count in range(requested_folds, 1, -1):
-        if task == TaskType.BINARY_CLASSIFICATION:
-            minority = min(int(np.sum(y == 0)), int(np.sum(y == 1)))
+        if task != TaskType.REGRESSION:
+            minority = int(np.unique(y, return_counts=True)[1].min())
             if minority < count:
                 continue
             splitter = StratifiedKFold(n_splits=count, shuffle=True, random_state=seed)
@@ -181,8 +184,8 @@ def _inner_cv_splits(
             if len(tr) < 2 or len(va) < 2:
                 valid = False
                 break
-            if task == TaskType.BINARY_CLASSIFICATION:
-                if len(set(y[tr].tolist())) != 2 or len(set(y[va].tolist())) != 2:
+            if task != TaskType.REGRESSION:
+                if set(y[tr]) != set(y) or set(y[va]) != set(y):
                     valid = False
                     break
         if valid:
@@ -202,7 +205,10 @@ def _make_tuning_scorer(
             raise _TuningCancelled()
         if deadline is not None and perf_counter() >= deadline:
             raise _TuningTimeout()
-        if task == TaskType.BINARY_CLASSIFICATION:
+        if task == TaskType.MULTICLASS:
+            probs = estimator.predict_proba(X)
+            val = score_predictions(task, y_true, probs.argmax(axis=1), probs).get(primary_metric).value
+        elif task == TaskType.BINARY_CLASSIFICATION:
             model = estimator.named_steps["model"]
             positive_column = np.flatnonzero(model.classes_ == 1)
             if len(positive_column) != 1 or set(model.classes_) != {0, 1}:
@@ -359,14 +365,12 @@ def train_mlp_fold(*args, **kwargs):
 
 
 def _subset(view: TrainingView, ids: tuple[int, ...], positions: dict[int, int]) -> TrainingView:
-    return TrainingView(view.config, ids, tuple(view.rows[positions[i]] for i in ids),
-                        tuple(view.targets[positions[i]] for i in ids), view.label_mapping)
+    return _subset_positions(view, np.asarray([positions[i] for i in ids]))
 
 
 def summarize_candidate(result: CandidateResult) -> tuple[MetricSummary, ...]:
     """Never average just the surviving folds. Undefined secondary stays null."""
-    names = (("f1", "precision", "recall", "roc_auc", "average_precision")
-             if result.task == TaskType.BINARY_CLASSIFICATION else ("mae", "rmse", "r2"))
+    names = METRICS[result.task]
     summary = []
     for name in names:
         values = []
@@ -431,7 +435,7 @@ def compare_candidates(context: TrainingContext, candidates: tuple[CandidateResu
                 or candidate.task != context.training.config.task
                 or candidate.primary_metric != first.primary_metric
                 or candidate.primary_metric != (run.primary_metric or
-                    ("f1" if candidate.task == TaskType.BINARY_CLASSIFICATION else "rmse"))
+                    candidate.task.default_metric)
                 or candidate.direction != metric_direction(candidate.task, candidate.primary_metric)
                 or candidate.expected_fold_indices != expected or candidate.family in seen):
             raise ValueError("Incompatible candidate split, configuration or metric")
@@ -485,7 +489,7 @@ def evaluate_candidate(context: TrainingContext, config: RunConfig, *,
             or _config_digest(view.config) != split.config_sha256 or config.split_seed != split.split_seed):
         raise ValueError("Training context does not match the frozen split/configuration")
     task = view.config.task
-    primary = config.primary_metric or ("f1" if task == TaskType.BINARY_CLASSIFICATION else "rmse")
+    primary = config.primary_metric or task.default_metric
     direction = metric_direction(task, primary)
     # Validate family/task/seed before beginning any fold work.
     if config.family not in model_families(task):
@@ -497,6 +501,7 @@ def evaluate_candidate(context: TrainingContext, config: RunConfig, *,
     positions = {row_id: index for index, row_id in enumerate(view.row_ids)}
     folds = []
     oof_points = []
+    multiclass_scores = {} if task == TaskType.MULTICLASS else None
     fold_importances: list[dict[str, tuple[float, ...]] | None] = []
     is_mlp = config.family == "mlp"
     if is_mlp:
@@ -554,6 +559,9 @@ def evaluate_candidate(context: TrainingContext, config: RunConfig, *,
                         if task == TaskType.BINARY_CLASSIFICATION:
                             probs = torch.sigmoid(torch.from_numpy(raw_preds)).numpy().astype(np.float64)
                             return (probs >= .5).astype(int), probs
+                        if task == TaskType.MULTICLASS:
+                            probs = torch.softmax(torch.from_numpy(raw_preds), dim=1).numpy()
+                            return probs.argmax(axis=1), probs
                         return raw_preds.astype(np.float64), None
 
                     prediction, score = _predict_fold(encoded_validation)
@@ -602,6 +610,10 @@ def evaluate_candidate(context: TrainingContext, config: RunConfig, *,
                         def _predict_fold(x_encoded):
                             probs = model.predict_proba(x_encoded)[:, pos_idx]
                             return (probs >= .5).astype(int), probs
+                    elif task == TaskType.MULTICLASS:
+                        def _predict_fold(x_encoded):
+                            probs = model.predict_proba(x_encoded)
+                            return probs.argmax(axis=1), probs
                     else:
                         def _predict_fold(x_encoded):
                             return model.predict(x_encoded), None
@@ -610,9 +622,11 @@ def evaluate_candidate(context: TrainingContext, config: RunConfig, *,
                     _predict_fold = ordered_scoring(config.family)(_predict_fold)
                     prediction, score = _predict_fold(encoded_validation)
                 metrics = score_predictions(task, validation.targets, prediction, score)
+                if multiclass_scores is not None:
+                    multiclass_scores.update(zip(validation.row_ids, score, strict=True))
                 fold_points = tuple(DiagnosticPoint(
                     row_id, frozen.fold_index, float(truth), float(predicted),
-                    float(score[index]) if score is not None else None,
+                    float(score[index]) if task == TaskType.BINARY_CLASSIFICATION and score is not None else None,
                     float(truth - predicted) if score is None else None,
                 ) for index, (row_id, truth, predicted) in enumerate(
                     zip(validation.row_ids, validation.targets, prediction, strict=True)))
@@ -630,6 +644,8 @@ def evaluate_candidate(context: TrainingContext, config: RunConfig, *,
                         preprocessor=active_preprocessor,
                         encoded_validation=encoded_validation,
                         validation_targets=validation.targets,
+                        groups=validation.groups,
+                        temporal=view.config.time_column is not None,
                         predict_fn=_predict_fold,
                         baseline_score=baseline_primary,
                         fold_index=frozen.fold_index,
@@ -688,7 +704,7 @@ def evaluate_candidate(context: TrainingContext, config: RunConfig, *,
     diagnostics = None
     if result.complete:
         try:
-            diagnostics = oof_diagnostics(task, tuple(oof_points), config.limits.max_diagnostic_points)
+            diagnostics = oof_diagnostics(task, tuple(oof_points), config.limits.max_diagnostic_points, multiclass_scores)
         except (ValueError, ArithmeticError):
             # A pooled diagnostic can overflow even when individual folds are
             # valid; never fabricate pooled values or affect fold-based ranking.

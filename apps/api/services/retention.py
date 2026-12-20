@@ -450,7 +450,7 @@ def _key(repository: JobRepository, *, create: bool) -> bytes | None:
 
 def _scope_hmac(key: bytes, canonical_sha256: str, target: str, task: str) -> str:
     if (len(canonical_sha256) != 64 or any(c not in "0123456789abcdef" for c in canonical_sha256)
-            or not isinstance(target, str) or not target or task not in ("regression", "binary_classification")):
+            or not isinstance(target, str) or not target or task not in ("regression", "binary_classification", "multiclass")):
         raise ValueError("Invalid scope identity")
     encoded = json.dumps(["modelarena-scope-v1", canonical_sha256, target, task],
                          ensure_ascii=False, separators=(",", ":")).encode("utf-8")

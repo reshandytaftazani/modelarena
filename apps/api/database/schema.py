@@ -1,6 +1,10 @@
 """Application schema and additive worker-identity migration, applied explicitly."""
 
-SCHEMA_VERSION = 8
+SCHEMA_VERSION = 9
+
+# Virtual column keeps the checksummed manifest the single source of truth.
+SPLIT_PROTOCOL_SQL = """ALTER TABLE splits ADD COLUMN split_protocol TEXT
+    GENERATED ALWAYS AS (json_extract(manifest_json, '$.algorithm')) VIRTUAL"""
 
 COLLECTOR_ADMISSION_SQL = """
 CREATE TABLE IF NOT EXISTS collector_admission (

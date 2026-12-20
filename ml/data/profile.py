@@ -74,8 +74,11 @@ def profile_training(data: TrainingView) -> DatasetProfile:
     warnings = [ProfileWarning(
         "independence_assumption",
         "Random splitting assumes independent rows. Duplicate acknowledgement cannot "
-        "establish independence; grouped and temporal evaluation are unsupported.",
-    )]
+        "establish independence. Use a grouped or temporal protocol for dependent rows.",
+    )] if data.config.split_protocol is None else []
+    if data.config.time_column:
+        warnings.append(ProfileWarning("temporal_importance",
+            "Importance samples earlier validation values with replacement. The first row stays fixed."))
     for index, column in enumerate(data.config.features.columns):
         values = [row[index] for row in data.rows if row[index] is not None]
         missing = count - len(values)
@@ -95,10 +98,10 @@ def profile_training(data: TrainingView) -> DatasetProfile:
             warnings.append(ProfileWarning("post_outcome_feature", "Name may indicate target or post-outcome information. Review availability at prediction time; exclude duration for Bank pre-call prediction.", column.name))
     if not any(feature.distinct_count for feature in features):
         raise CsvValidationError("no_usable_training_feature", "No observed training feature is available.")
-    if data.config.task == TaskType.BINARY_CLASSIFICATION:
+    if data.config.task != TaskType.REGRESSION:
         counts = Counter(data.targets)
-        class_counts = ((0, counts[0]), (1, counts[1]))
-        ratio = min(counts[0], counts[1]) / count
+        class_counts = tuple((code, counts[code]) for _, code in data.label_mapping)
+        ratio = min(n for _, n in class_counts) / count
         target = TargetProfile(data.config.task, class_counts, ratio, None)
         if ratio < 0.1:
             warnings.append(ProfileWarning("class_imbalance", "Training minority fraction is below 10%; review metric choice and split feasibility."))

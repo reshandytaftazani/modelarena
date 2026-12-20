@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- **Advanced experiment protocols (`P2.2`)**. The configuration API supports multiclass classification with macro F1 and log loss, group-disjoint folds and forward-only time splits. The protocols apply through nested tuning, early stopping, validation importance, finalization and portable model export. SQLite v9 preserves existing experiments.
 - **Observed-metric educational explainer (`P2.1`):** Pure stdlib `ml/evaluation/explainer.py` generating deterministic rule-based commentary over persisted CV/profile/split summaries (ranking, Dummy baseline delta, inter-fold variance, leakage/imbalance/duplicate warnings, state-aware holdout status, and post-finalization holdout metrics read strictly from `metrics.metrics` with pre-finalization zero-disclosure), optional opt-in local-only Ollama adapter (`127.0.0.1`/`localhost`, non-cloud models only, daemon `GET /api/status` `cloud.disabled === true` verified before any `POST /api/generate`, zero cloud APIs, graceful offline/protocol fallback), backward-compatible `GET /api/v1/experiments/{experiment_id}/explanation`, and lazy-loaded UI panel (`ExperimentExplanationPanel`).
 
 ### Changed

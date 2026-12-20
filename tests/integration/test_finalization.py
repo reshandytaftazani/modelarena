@@ -126,7 +126,7 @@ def test_final_forest_prediction_limits_native_pools(tmp_path, monkeypatch, task
     live = refit_selected(context, freeze_refit(context, selection, candidate), candidate)
     train = context.training
     probe = HoldoutView(train.config, train.row_ids, train.rows, train.targets, train.label_mapping)
-    method = "predict_proba" if task == TaskType.BINARY_CLASSIFICATION else "predict"
+    method = "predict_proba" if task != TaskType.REGRESSION else "predict"
     predict = getattr(live.model, method)
     observed = []
 

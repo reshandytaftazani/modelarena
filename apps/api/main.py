@@ -211,6 +211,9 @@ class ConfigurationInput(BaseModel):
     features: list[FeatureInput] = Field(min_length=1, max_length=200)
     positive_label: str | None = Field(default=None, max_length=65536)
     acknowledge_duplicates: bool = Field(default=False, strict=True)
+    split_protocol: str | None = None
+    group_column: str | None = None
+    time_column: str | None = None
     split_seed: int = Field(default=42, strict=True, ge=0, lt=2**32)
 
 
@@ -409,11 +412,14 @@ def create_app(repository: JobRepository, *, session_token: str,
         try:
             config = DatasetConfig(body.task, body.target,
                 FeatureSchema(tuple(FeatureColumn(c.name, c.dtype) for c in body.features)),
-                body.positive_label, body.acknowledge_duplicates)
+                body.positive_label, body.acknowledge_duplicates,
+                body.split_protocol, body.group_column, body.time_column)
             return await run_in_threadpool(configure, repository, dataset_id, config, body.split_seed, limits)
         except ValueError as exc:
             if isinstance(exc, (ConflictError, CsvValidationError)):
                 raise
+            if body.split_protocol is not None or body.group_column is not None or body.time_column is not None:
+                return _error(422, "invalid_split_configuration")
             return _error(422, "invalid_configuration")
 
     @app.get("/api/v1/configurations/{configuration_id}/profile", response_model=DatasetProfile)

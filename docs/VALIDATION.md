@@ -384,3 +384,12 @@ Median CV time fell 16.03% on Housing and 11.08% on Bank. RF fit speedups were 2
   4. `npm --prefix apps/web run test:e2e -- tests/e2e/comparison.spec.ts` → **`13 passed, 0 failed, 0 skipped`** (`41.3s`; `10` mocked + `3` real-worker tests including `(T2) REAL` and `(R1) REAL`).
   5. `uv run --locked --no-sync ruff check .`, `uv run --locked --no-sync mypy` (`9` files), `uv run --locked --no-sync mypy --follow-imports=silent ml/evaluation/explainer.py apps/api/services/explanation.py` (`2` files), `uv lock --check`, and `git diff --check` → all **passed** (exit `0`).
 - **Not run in this session:** Full backend `pytest` suite, Playwright specs outside `comparison.spec.ts`, named demos, and live Ollama daemon inference.
+
+<a id="p22"></a>
+## 2026-12-20 — P2.2 advanced experiment protocols
+
+- Tested on Windows CPU, `main` at `5c3e196` plus local changes. Initial RED cases exposed missing multiclass support and SQLite protocol metadata. Further negative tests caught acceptance of insufficient temporal history for tuning and a non-normalized forest leaf. Both now fail closed.
+- Sequential `uv run --locked --no-sync pytest … -q` results for the requested files, in order, were `test_splits.py` 59, `test_metrics.py` 38, `test_preprocessing.py` 12, `test_mlp.py` 25, `test_classical_models.py` 20, `test_retention.py` 42, `test_api.py` 21, `test_reproducibility.py` 19 and `test_advanced_protocols.py` 7. **243 passed, 0 failed, 0 skipped**.
+- Additional sequential runs covered portable export (33), CSV, validation, profile, importance and explainer (125), baseline, data flow, CV, refit and leakage (77), nested tuning (21) and multiclass worker/finalization cases (4 selected, 95 deselected). **260 passed, 0 failed, 0 skipped**. Dependency warnings came from Starlette/httpx and MLflow/SQLAlchemy.
+- Verified group separation, strict time ordering, actual fold-local preprocessor fit IDs, validation-only importance and rejection without random fallback. Spawned workers ran all five families and finalized grouped logistic and temporal CPU MLP. Reimported predictions reproduced holdout log loss within `1e-6`. SQLite v1–v8 fixtures migrated to v9 with jobs and scope records preserved. Default binary and regression config, manifest and payload digests matched the baseline at seeds 42 and 71.
+- `ruff check .`, `mypy` (9 core files), `uv lock --check` and `git diff --check` passed. UI unchanged. Frontend build, Playwright, full backend suite and named demos were not run.

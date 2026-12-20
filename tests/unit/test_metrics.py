@@ -120,3 +120,19 @@ def test_unknown_task_and_metric_are_rejected():
         score_predictions("regression", [1, 2], [1, 2], None)
     with pytest.raises(ValueError):
         metric_direction(BINARY, "rmse")
+
+
+def test_multiclass_metrics_and_null_reasons():
+    task = TaskType.MULTICLASS
+    assert metric_direction(task, "macro_f1") == "maximize"
+    assert metric_direction(task, "log_loss") == "minimize"
+    result = score_predictions(task, [0, 1, 2], [0, 1, 1],
+                               [[.8, .1, .1], [.2, .7, .1], [.1, .5, .4]])
+    assert result.get("macro_f1").value == pytest.approx((1 + 2 / 3) / 3)
+    assert result.get("log_loss").value == pytest.approx(-np.log([.8, .7, .4]).mean())
+    missing = score_predictions(task, [0, 0], [0, 0])
+    assert missing.get("log_loss").reason == "probabilities_unavailable"
+    assert missing.get("macro_f1").reason == "multiple_labels_required"
+    for bad in ([[.5, .5]], [[.3, .4, .4]], [[np.nan, 0, 1]], [[0, 0, 1]]):
+        with pytest.raises(ValueError):
+            score_predictions(task, [0], [0], bad)

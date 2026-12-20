@@ -6,13 +6,13 @@ Provenance metadata and checksums never make unknown pickle files safe.
 """
 import base64
 from collections.abc import Sequence
-from dataclasses import asdict, dataclass, field
+from dataclasses import dataclass, field
 import json
 import math
 from typing import Any
 
 import numpy as np
-from scipy.special import expit
+from scipy.special import expit, softmax
 from sklearn.dummy import DummyClassifier, DummyRegressor
 from sklearn.ensemble import (HistGradientBoostingClassifier, HistGradientBoostingRegressor,
                               RandomForestClassifier, RandomForestRegressor)
@@ -30,8 +30,13 @@ _NODE = np.dtype([("left", "<i4"), ("right", "<i4"), ("feature", "<i4"),
                   ("threshold", "<f8"), ("value", "<f8")])
 
 
+def _node_dtype(outputs: int) -> np.dtype:
+    # Multiclass forest nodes share one topology across the probability vector.
+    return _NODE if outputs == 1 else np.dtype([*_NODE.descr[:-1], ("value", "<f8", (outputs,))])
+
+
 def _pack_tree(left, right, feature, threshold, value) -> str:
-    nodes = np.empty(len(left), dtype=_NODE)
+    nodes = np.empty(len(left), dtype=_node_dtype(value.shape[1] if value.ndim == 2 else 1))
     nodes["left"], nodes["right"], nodes["feature"] = left, right, feature
     nodes["threshold"], nodes["value"] = threshold, value
     return base64.b64encode(nodes).decode("ascii")
@@ -41,7 +46,10 @@ def _weights(live: TrustedModel) -> dict[str, Any]:
     model = live.model
     selection = live.plan.selection
     binary = selection.task == TaskType.BINARY_CLASSIFICATION
+    multi = selection.task == TaskType.MULTICLASS
     if selection.family == "dummy":
+        if multi:
+            return {"constant": model.class_prior_.tolist()}
         if binary:
             if not isinstance(model, DummyClassifier):
                 raise TypeError("Expected DummyClassifier")
@@ -52,6 +60,8 @@ def _weights(live: TrustedModel) -> dict[str, Any]:
     if selection.family == "logistic":
         if not isinstance(model, LogisticRegression):
             raise TypeError("Expected LogisticRegression")
+        if multi:
+            return {"coef": model.coef_.T.tolist(), "intercept": model.intercept_.tolist()}
         return {"coef": model.coef_.ravel().tolist(), "intercept": float(np.asarray(model.intercept_).item())}
     if selection.family == "ridge":
         if not isinstance(model, Ridge):
@@ -68,17 +78,19 @@ def _weights(live: TrustedModel) -> dict[str, Any]:
             raise TypeError("Expected RandomForest estimator")
         for estimator in model.estimators_:
             tree = estimator.tree_
+            values = tree.value[:, 0, :] if multi else tree.value[:, 0, int(binary)]
             trees.append(_pack_tree(tree.children_left, tree.children_right, tree.feature,
-                                    tree.threshold, tree.value[:, 0, int(binary)]))
+                                    tree.threshold, values))
         return {"trees": trees}
     if not isinstance(model, (HistGradientBoostingClassifier, HistGradientBoostingRegressor)):
         raise TypeError("Expected HistGradientBoosting estimator")
-    # The registry's binary and regression HGB models use one numeric tree per iteration.
-    for (predictor,) in model._predictors:
+    # Iteration-major order, then encoded class index.
+    for predictor in (tree for iteration in model._predictors for tree in iteration):
         nodes = predictor.nodes
         trees.append(_pack_tree(np.where(nodes["is_leaf"], -1, nodes["left"].astype(np.int32)),
                                 nodes["right"], nodes["feature_idx"], nodes["num_threshold"], nodes["value"]))
-    return {"trees": trees, "baseline": float(model._baseline_prediction.item())}
+    baseline = model._baseline_prediction
+    return {"trees": trees, "baseline": baseline.ravel().tolist() if multi else float(baseline.item())}
 
 
 def export_model(live: TrustedModel) -> bytes:
@@ -93,8 +105,12 @@ def export_model(live: TrustedModel) -> bytes:
     categories = []
     if "categorical" in fitted:
         categories = [values.tolist() for values in fitted["categorical"]["encoder"].categories_]
-    return canonical_bytes({"schema_version": 1, "origin": "modelarena-model-v1",
-                            "config": asdict(live.preprocessor._config), "family": live.plan.selection.family,
+    config = live.preprocessor._config
+    extra = {}
+    if config.task == TaskType.MULTICLASS:
+        extra["classes"] = [label for label, _ in live.preprocessor.label_mapping_]
+    return canonical_bytes({"schema_version": 1, "origin": "modelarena-model-v1", **extra,
+                            "config": config.to_dict(), "family": live.plan.selection.family,
                             "numeric": numeric, "categories": categories, "weights": _weights(live)})
 
 
@@ -111,14 +127,17 @@ def _vector(values: Any, size: int) -> np.ndarray:
     return np.asarray(values, dtype=np.float64)
 
 
-def _tree(encoded: str, width: int, forest: bool, *, binary: bool = False) -> np.ndarray:
-    nodes = np.frombuffer(base64.b64decode(encoded, validate=True), dtype=_NODE)
+def _tree(encoded: str, width: int, forest: bool, *, classification: bool, outputs: int) -> np.ndarray:
+    dtype = _node_dtype(outputs if forest else 1)
+    nodes = np.frombuffer(base64.b64decode(encoded, validate=True), dtype=dtype)
     # A full binary tree has at most 2 * leaves - 1 nodes. HGB allows 63 leaves.
     _require(0 < len(nodes) <= (2 * _LIMITS.max_rows - 1 if forest else 125))
     branches = np.flatnonzero(nodes["left"] != -1)
     _require(bool(np.isfinite(nodes["value"]).all() and np.isfinite(nodes["threshold"]).all()))
-    if forest and binary:
+    if forest and classification:
         _require(bool(((nodes["value"] >= 0.0) & (nodes["value"] <= 1.0)).all()))
+        if outputs > 1:
+            _require(bool(np.allclose(nodes["value"].sum(axis=1), 1.0, rtol=0, atol=1e-9)))
     features = nodes["feature"][branches]
     _require(bool(((features >= 0) & (features < width)).all()))
     # Require forward edges and exactly one parent per non-root node.
@@ -135,23 +154,32 @@ def _tree(encoded: str, width: int, forest: bool, *, binary: bool = False) -> np
     return nodes
 
 
-def _read_weights(family: str, task: TaskType, weights: dict[str, Any], width: int) -> dict[str, Any]:
+def _read_weights(family: str, task: TaskType, weights: dict[str, Any], width: int,
+                  outputs: int = 1) -> dict[str, Any]:
     binary = task == TaskType.BINARY_CLASSIFICATION
     if family == "dummy":
         _require(set(weights) == {"constant"})
+        if outputs > 1:
+            prior = _vector(weights["constant"], outputs)
+            _require(bool((prior >= 0).all()) and math.isclose(float(prior.sum()), 1.0))
+            return {"constant": prior}
         constant = float(_vector([weights["constant"]], 1)[0])
         if binary:
             _require(0.0 <= constant <= 1.0)
         return {"constant": constant}
     if family in ("logistic", "ridge"):
         _require(set(weights) == {"coef", "intercept"})
+        if outputs > 1:
+            _require(isinstance(weights["coef"], list) and len(weights["coef"]) == width)
+            return {"coef": np.stack([_vector(row, outputs) for row in weights["coef"]]),
+                    "intercept": _vector(weights["intercept"], outputs)}
         return {"coef": _vector(weights["coef"], width), "intercept": float(_vector([weights["intercept"]], 1)[0])}
     if family == "mlp":
         import torch
         from ml.models.mlp import make_mlp
 
         with torch.random.fork_rng(devices=[]):
-            model = make_mlp(in_features=width)
+            model = make_mlp(in_features=width, task=task, num_classes=outputs)
         state = model.state_dict()
         _require(weights.keys() == state.keys())
         for key, tensor in state.items():
@@ -161,9 +189,17 @@ def _read_weights(family: str, task: TaskType, weights: dict[str, Any], width: i
         return {"model": model.eval()}
     forest = family == "random_forest"
     _require(set(weights) == ({"trees"} if forest else {"trees", "baseline"}))
-    _require(isinstance(weights["trees"], list) and 1 <= len(weights["trees"]) <= 100)
-    return {"trees": [_tree(tree, width, forest, binary=binary) for tree in weights["trees"]],
-            "baseline": float(_vector([weights.get("baseline", 0)], 1)[0])}
+    trees = weights["trees"]
+    per_iteration = 1 if forest else outputs
+    _require(isinstance(trees, list) and 1 <= len(trees) <= 100 * per_iteration
+             and len(trees) % per_iteration == 0)
+    if outputs > 1:
+        baseline = np.zeros(outputs) if forest else _vector(weights["baseline"], outputs)
+    else:
+        baseline = float(_vector([weights.get("baseline", 0)], 1)[0])
+    return {"trees": [_tree(tree, width, forest, classification=task != TaskType.REGRESSION,
+                            outputs=outputs) for tree in trees],
+            "baseline": baseline}
 
 
 def _tree_values(tree: np.ndarray, x: np.ndarray) -> np.ndarray:
@@ -183,6 +219,7 @@ class LocalModel:
     _categories: list[dict[str, int]] = field(repr=False)
     _width: int
     _weights: dict[str, Any] = field(repr=False)
+    classes: tuple[str, ...] = ()
 
     def _transform(self, rows: Sequence[Sequence[FeatureValue]]) -> np.ndarray:
         columns = self.config.features.columns
@@ -226,25 +263,33 @@ class LocalModel:
         return x
 
     def predict(self, rows: Sequence[Sequence[FeatureValue]]) -> np.ndarray:
-        """Predict positive-label probabilities or regression values in schema order."""
+        """Return class probabilities in classes order, positive probability, or regression values."""
         x = self._transform(rows)
         weights = self._weights
         binary = self.config.task == TaskType.BINARY_CLASSIFICATION
+        shape = (len(x), len(self.classes)) if self.classes else (len(x),)
         if self.family == "dummy":
-            return np.full(len(x), weights["constant"])
+            return np.full(shape, weights["constant"])
         if self.family == "mlp":
             import torch
             with torch.inference_mode():
                 values = weights["model"](torch.from_numpy(x)).squeeze(-1)
+                if self.classes:
+                    return torch.softmax(values, dim=1).numpy()
                 return (torch.sigmoid(values) if binary else values).numpy()
         if self.family in ("logistic", "ridge"):
             values = x @ weights["coef"] + weights["intercept"]
         else:
-            values = np.full(len(x), weights["baseline"])
-            for tree in weights["trees"]:
-                values += _tree_values(tree, x)
+            values = np.full(shape, weights["baseline"])
             if self.family == "random_forest":
+                for tree in weights["trees"]:
+                    values += _tree_values(tree, x)
                 return values / len(weights["trees"])
+            columns = values.reshape(len(x), -1)
+            for index, tree in enumerate(weights["trees"]):
+                columns[:, index % columns.shape[1]] += _tree_values(tree, x)
+        if self.classes:
+            return softmax(values, axis=1)
         return expit(values) if binary else values
 
 
@@ -256,7 +301,16 @@ def import_model(package: bytes, expected_sha256: str) -> LocalModel:
         raise ValueError("Model manifest checksum mismatch")
     try:
         data = json.loads(package)
-        _require(set(data) == {"schema_version", "origin", "config", "family", "numeric", "categories", "weights"})
+        keys = {"schema_version", "origin", "config", "family", "numeric", "categories", "weights"}
+        classes = ()
+        if data["config"]["task"] == TaskType.MULTICLASS:
+            keys.add("classes")
+            labels = data["classes"]
+            _require(isinstance(labels, list) and 3 <= len(labels) <= _LIMITS.max_categories
+                     and all(isinstance(label, str) and label.strip() for label in labels)
+                     and labels == sorted(set(labels)))
+            classes = tuple(labels)
+        _require(set(data) == keys)
         _require(type(data["schema_version"]) is int and data["schema_version"] == 1
                  and data["origin"] == "modelarena-model-v1")
         cfg = data["config"]
@@ -264,9 +318,10 @@ def import_model(package: bytes, expected_sha256: str) -> LocalModel:
         _require(len(columns) <= _LIMITS.max_columns)
         schema = FeatureSchema(tuple(FeatureColumn(c["name"], FeatureType(c["dtype"])) for c in columns))
         config = DatasetConfig(TaskType(cfg["task"]), cfg["target"], schema,
-                               cfg["positive_label"], cfg["acknowledge_duplicates"])
+                               cfg["positive_label"], cfg["acknowledge_duplicates"],
+                               cfg.get("split_protocol"), cfg.get("group_column"), cfg.get("time_column"))
         family = data["family"]
-        _require(canonical_bytes(asdict(config)) == canonical_bytes(cfg) and family in model_families(config.task))
+        _require(canonical_bytes(config.to_dict()) == canonical_bytes(cfg) and family in model_families(config.task))
         n = sum(c.dtype == FeatureType.NUMERIC for c in schema.columns)
         numeric = data["numeric"]
         _require(set(numeric) == ({"median", "mean", "scale"} if n else set()))
@@ -282,6 +337,6 @@ def import_model(package: bytes, expected_sha256: str) -> LocalModel:
             width += len(vocab)
         guard_allocation(0, 1, width, _LIMITS)
         return LocalModel(config, family, stats, categories, width,
-                          _read_weights(family, config.task, data["weights"], width))
-    except (ValueError, TypeError, KeyError, AttributeError, OverflowError, RecursionError):
+                          _read_weights(family, config.task, data["weights"], width, len(classes) or 1), classes)
+    except (ValueError, TypeError, KeyError, IndexError, AttributeError, OverflowError, RecursionError):
         raise ValueError("Invalid model package") from None

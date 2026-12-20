@@ -43,13 +43,23 @@ def test_round_trip_predictions(tmp_path, task, family):
         with torch.inference_mode():
             x = torch.from_numpy(live.preprocessor.transform(probe, dtype=np.float32))
             output = live.model(x).squeeze(-1)
+            if task == TaskType.MULTICLASS:
+                output = torch.softmax(output, dim=1)
             expected = (torch.sigmoid(output) if binary else output).numpy()
     else:
         x = live.preprocessor.transform(probe)
-        expected = live.model.predict_proba(x)[:, 1] if binary else live.model.predict(x)
+        if task == TaskType.MULTICLASS:
+            expected = live.model.predict_proba(x)
+        else:
+            expected = live.model.predict_proba(x)[:, 1] if binary else live.model.predict(x)
 
     package = export_model(live)
     restored = import_model(package, digest_bytes(package))
+    if task == TaskType.MULTICLASS:
+        assert restored.classes == tuple(label for label, _ in view.label_mapping)
+    else:
+        assert set(json.loads(package)["config"]) == {
+            "task", "target", "features", "positive_label", "acknowledge_duplicates"}
     assert restored.config == view.config
     assert restored.family == family
     np.testing.assert_allclose(restored.predict(probe.rows), expected, atol=1e-6, rtol=0)
@@ -351,3 +361,19 @@ def test_only_published_model_is_downloadable(tmp_path, monkeypatch):
         assert rejected.status_code == 409
         assert str(tmp_path) not in rejected.text
         assert repo.read_published_final_result(scope)["candidate_id"] == candidate
+
+
+def test_multiclass_forest_rejects_non_normalized_leaf_with_valid_checksum(tmp_path):
+    from ml.training.model_export import export_model, import_model
+
+    context, candidate, selection = evidence(tmp_path, TaskType.MULTICLASS, "random_forest")
+    live = refit_selected(context, freeze_refit(context, selection, candidate), candidate)
+    package = json.loads(export_model(live))
+    trees = package["weights"]["trees"]
+    # Replace the last leaf's last probability with an in-range value that breaks the sum.
+    raw = bytearray(base64.b64decode(trees[0]))
+    raw[-8:] = np.array([0.371], dtype="<f8").tobytes()
+    trees[0] = base64.b64encode(raw).decode("ascii")
+    invalid = canonical_bytes(package)
+    with pytest.raises(ValueError):
+        import_model(invalid, digest_bytes(invalid))

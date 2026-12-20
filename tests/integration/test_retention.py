@@ -111,7 +111,7 @@ def test_real_windows_locked_upload_remains_pending_until_handle_closed(tmp_path
         assert not path.exists()
 
 
-@pytest.mark.parametrize('version', [1, 2, 3, 4, 5, 6, 7])
+@pytest.mark.parametrize('version', range(1, 9))
 def test_supported_older_schema_migrations_preserve_records(tmp_path, version):
     repo = JobRepository(tmp_path / 'metadata.sqlite3')
     with TestClient(create_app(repo, session_token=TOKEN), base_url='http://localhost:8000',
@@ -119,10 +119,12 @@ def test_supported_older_schema_migrations_preserve_records(tmp_path, version):
         dataset_id, experiment_id, _ = prepared(client)
     job_id = repo.enqueue_cv(experiment_id, 'legacy-migration').job_id
     with repo._connection() as db:
-        db.execute('DROP INDEX one_cleanup_owner')
-        db.execute('DROP TABLE report_references')
-        for column in ('inventory_json', 'cleanup_owner', 'cleanup_pid', 'cleanup_created'):
-            db.execute(f'ALTER TABLE deletion_intents DROP COLUMN {column}')
+        db.execute('ALTER TABLE splits DROP COLUMN split_protocol')
+        if version < 8:
+            db.execute('DROP INDEX one_cleanup_owner')
+            db.execute('DROP TABLE report_references')
+            for column in ('inventory_json', 'cleanup_owner', 'cleanup_pid', 'cleanup_created'):
+                db.execute(f'ALTER TABLE deletion_intents DROP COLUMN {column}')
         if version == 1:
             db.execute('DROP TABLE worker_processes')
             db.execute('DROP TABLE deletion_intents')
@@ -134,12 +136,14 @@ def test_supported_older_schema_migrations_preserve_records(tmp_path, version):
             db.execute('DROP TABLE scope_tombstones')
             db.execute('INSERT INTO deletion_intents VALUES(?,?)', (dataset_id, 'pending'))
         else:
-            db.execute('INSERT INTO deletion_intents VALUES(?,?)', (dataset_id, 'pending'))
+            db.execute('INSERT INTO deletion_intents(dataset_id,created_at) VALUES(?,?)', (dataset_id, 'pending'))
             db.execute("INSERT INTO scope_tombstones VALUES(?,1,'reserved')", ('b' * 64,))
         db.execute(f'PRAGMA user_version={version}')
     migrated = JobRepository(repo.path)
     with migrated._connection() as db:
-        assert db.execute('PRAGMA user_version').fetchone()[0] == 8
+        assert db.execute('PRAGMA user_version').fetchone()[0] == 9
+        assert db.execute("SELECT split_protocol FROM splits").fetchone()[0] in ("kfold", "stratified_kfold")
+        assert not db.execute("PRAGMA foreign_key_check").fetchall()
         assert db.execute('SELECT 1 FROM datasets WHERE dataset_id=?', (dataset_id,)).fetchone()
         assert db.execute('SELECT 1 FROM jobs WHERE job_id=?', (job_id,)).fetchone()
         assert db.execute("SELECT 1 FROM sqlite_master WHERE name='report_references'").fetchone()

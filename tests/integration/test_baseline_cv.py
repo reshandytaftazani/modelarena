@@ -22,6 +22,8 @@ from ml.training.cv import evaluate_candidate, summarize_candidate
 def context_for(tmp_path, task=TaskType.BINARY_CLASSIFICATION, positives=20):
     path = tmp_path / "fixture.csv"
     labels = ["yes" if i < positives else "no" for i in range(100)] if task == TaskType.BINARY_CLASSIFICATION else list(range(100))
+    if task == TaskType.MULTICLASS:
+        labels = [f"class-{i % 3}" for i in range(100)]
     path.write_text("x,category,target\n" + "\n".join(
         f"{i},category-{i % 3},{label}" for i, label in enumerate(labels)
     ), encoding="utf-8")

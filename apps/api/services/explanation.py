@@ -71,7 +71,7 @@ def get_experiment_explanation(
 
     with repository._connection() as db:
         row = db.execute(
-            "SELECT c.profile_json, c.scope_id, "
+            "SELECT c.profile_json, c.scope_id, s.split_protocol, "
             "json_extract(s.manifest_json, '$.fold_count') AS fold_count, "
             "json_extract(s.manifest_json, '$.fold_warning') AS fold_warning, "
             "sc.canonical_sha256, sc.target, sc.task, "
@@ -88,6 +88,7 @@ def get_experiment_explanation(
 
     profile = json.loads(row["profile_json"]) if row["profile_json"] else None
     split_metadata = {
+        "algorithm": row["split_protocol"],
         "fold_count": row["fold_count"],
         "fold_warning": row["fold_warning"],
     }

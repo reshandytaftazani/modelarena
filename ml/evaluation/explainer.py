@@ -502,10 +502,16 @@ def _build_leakage_and_imbalance_section(
         actionable_count += 1
         details.append(f"Split adaptation warning: {fold_warning}")
 
-    details.append(
-        "Preprocessing, encoding, and early stopping were fit fold-locally; random splitting still "
-        "assumes independent observations (no hidden group or time leakage)."
-    )
+    algorithm = split_metadata.get("algorithm") if isinstance(split_metadata, Mapping) else None
+    if algorithm == "group_kfold":
+        details.append("GroupKFold keeps each declared group on one side of every fit and validation split.")
+    elif algorithm == "time_series_split":
+        details.append("TimeSeriesSplit fits on earlier rows only. Initial history has no validation predictions.")
+    else:
+        details.append(
+            "Preprocessing, encoding, and early stopping were fit fold-locally; random splitting still "
+            "assumes independent observations (no hidden group or time leakage)."
+        )
 
     if actionable_count > 0:
         summary = (
@@ -913,8 +919,8 @@ def explain_experiment(
     llm_transport: Callable[[LocalLlmConfig, str], str] | None = None,
 ) -> ExperimentExplanation:
     """Produce deterministic rule-based commentary with optional loopback-only local LLM."""
-    if task not in ("binary_classification", "regression"):
-        raise ValueError("task must be 'binary_classification' or 'regression'")
+    if task not in ("binary_classification", "multiclass", "regression"):
+        raise ValueError("unsupported task")
     if direction not in ("maximize", "minimize"):
         raise ValueError("direction must be 'maximize' or 'minimize'")
     if not isinstance(primary_metric, str) or not primary_metric.strip():

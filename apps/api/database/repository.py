@@ -21,7 +21,7 @@ from typing import Iterator
 from uuid import uuid4
 
 import secrets
-from apps.api.database.schema import (COLLECTOR_ADMISSION_SQL, DELETION_INTENTS_SQL, EVALUATION_AUTH_SQL, FINALIZATIONS_SQL, JOB_PROGRESS_SQL, REPORT_REFERENCES_SQL, SCHEMA_SQL, SCHEMA_VERSION,
+from apps.api.database.schema import (COLLECTOR_ADMISSION_SQL, DELETION_INTENTS_SQL, EVALUATION_AUTH_SQL, FINALIZATIONS_SQL, JOB_PROGRESS_SQL, REPORT_REFERENCES_SQL, SCHEMA_SQL, SCHEMA_VERSION, SPLIT_PROTOCOL_SQL,
                                       SCOPE_LOCK_MARKERS_SQL, SCOPE_TOMBSTONES_SQL,
                                       WORKER_PRESENCE_SQL, WORKER_PROCESSES_SQL)
 from apps.api.workers.monitor import process_creation_time, process_liveness
@@ -192,7 +192,7 @@ class JobRepository:
     def _initialize(self) -> None:
         with self._connection() as db:
             version = db.execute("PRAGMA user_version").fetchone()[0]
-            if version not in (0, 1, 2, 3, 4, 5, 6, 7, SCHEMA_VERSION):
+            if version not in (0, 1, 2, 3, 4, 5, 6, 7, 8, SCHEMA_VERSION):
                 raise ValueError("Unsupported metadata schema version")
             if version == SCHEMA_VERSION:
                 return
@@ -217,7 +217,7 @@ class JobRepository:
                 elif version == 6:
                     db.execute(COLLECTOR_ADMISSION_SQL)
                     db.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
-                elif version == 7:
+                elif version in (7, 8):
                     pass
                 elif version == 5:
                     db.execute(EVALUATION_AUTH_SQL)
@@ -277,6 +277,8 @@ class JobRepository:
                 elif version != SCHEMA_VERSION:
                     raise ValueError("Unsupported metadata schema version")
                 if version != SCHEMA_VERSION:
+                    if not any(row[1] == "split_protocol" for row in db.execute("PRAGMA table_xinfo(splits)")):
+                        db.execute(SPLIT_PROTOCOL_SQL)
                     columns = {row[1] for row in db.execute("PRAGMA table_info(deletion_intents)")}
                     for name, kind in (("inventory_json", "TEXT"), ("cleanup_owner", "TEXT"),
                                        ("cleanup_pid", "INTEGER"), ("cleanup_created", "REAL")):
@@ -334,9 +336,9 @@ class JobRepository:
                 or run.split_seed != split.split_seed or profile.partition != "training"
                 or profile.row_count != len(split.train_row_ids)):
             raise ValueError("Metadata does not match the frozen training split")
-        primary = run.primary_metric or ("f1" if config.task == TaskType.BINARY_CLASSIFICATION else "rmse")
+        primary = run.primary_metric or config.task.default_metric
         direction = metric_direction(config.task, primary)
-        config_json, run_json, profile_json = _json(asdict(config)), _json(run_config_dict(run)), _json(asdict(profile))
+        config_json, run_json, profile_json = _json(config.to_dict()), _json(run_config_dict(run)), _json(asdict(profile))
         partition_hash = _digest(_json([split.split_seed, split.train_row_ids, split.holdout_row_ids]))
         payload_hash = _digest(_json([split.manifest_sha256, config_json, run_json, primary]))
         now = _now()
@@ -406,7 +408,7 @@ class JobRepository:
                 "JOIN splits s ON s.split_id=c.split_id WHERE e.experiment_id=?", (experiment_id,),
             ).fetchone()
         if (row is None or row[0] != _json(run_config_dict(run))
-                or row[1] != _json(asdict(context.training.config))
+                or row[1] != _json(context.training.config.to_dict())
                 or row[2] != manifest_json(context.split)):
             raise ConflictError("Classical input does not match frozen experiment")
 

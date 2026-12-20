@@ -243,6 +243,7 @@ class FoldPreprocessor:
         self.estimate_ = estimate
         self.fit_row_ids_ = data.row_ids
         self._config = data.config
+        self.label_mapping_ = data.label_mapping
         self._fit_rows = len(data.rows)
         self._width = width
         self._fitted = True

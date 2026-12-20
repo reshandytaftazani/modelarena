@@ -499,3 +499,63 @@ def test_corrupt_row_count_is_rejected_without_allocating_declared_range(tmp_pat
     monkeypatch.setattr(contracts, "range", guarded_range, raising=False)
     with pytest.raises(CsvValidationError):
         splits.read_manifest(path)
+
+
+@pytest.mark.parametrize("protocol", ["group_kfold", "time_series_split"])
+def test_advanced_split_boundaries(tmp_path, protocol):
+    data = write_dataset(tmp_path, [i % 3 for i in range(180)])
+    data = replace(data, columns=(*data.columns, "key"), rows=tuple(
+        (*row, str(i // 6 if protocol == "group_kfold" else i)) for i, row in enumerate(data.rows)))
+    key = "group_column" if protocol == "group_kfold" else "time_column"
+    config = replace(config_for(TaskType.MULTICLASS, None), split_protocol=protocol, **{key: "key"})
+    manifest = create_split(data, config)
+    assert manifest.algorithm == protocol and verify_manifest(manifest)
+
+    def check(left, right):
+        if protocol == "group_kfold":
+            assert {i // 6 for i in left}.isdisjoint(i // 6 for i in right)
+        else:
+            assert max(left) < min(right)
+
+    check(manifest.train_row_ids, manifest.holdout_row_ids)
+    if protocol == "group_kfold":
+        from ml.contracts import TrainingContext
+        view = training_view(configure_dataset(data, config), manifest.train_row_ids)
+        with pytest.raises(ValueError, match="groups overlap"):
+            TrainingContext(replace(view, groups=("same",) * len(view.row_ids)), manifest)
+    for fold in manifest.folds:
+        check(fold.fit_row_ids, fold.validation_row_ids)
+        check(fold.inner.fit_row_ids, fold.inner.validation_row_ids)
+    for value in ("", "1", "invalid"):
+        with pytest.raises(CsvValidationError) as exc:
+            create_split(replace(data, rows=tuple((*row[:2], value) for row in data.rows)), config)
+        assert exc.value.code in {"invalid_group_column", "invalid_time_column", "split_infeasible"}
+    with pytest.raises(ValueError):
+        replace(config, split_protocol=None)
+    with pytest.raises(ValueError):
+        replace(config, **{key: None})
+
+
+def test_temporal_iso_offsets_are_compared_as_instants(tmp_path):
+    data = write_dataset(tmp_path, list(range(100)))
+    config = replace(config_for(TaskType.REGRESSION, None), split_protocol="time_series_split", time_column="t")
+    rows = tuple((*row, f"2026-12-01T{i // 60:02}:{i % 60:02}:00Z") for i, row in enumerate(data.rows))
+    data = replace(data, columns=(*data.columns, "t"), rows=rows)
+    assert create_split(data, config).holdout_row_ids == tuple(range(80, 100))
+    earlier = (*rows[-1][:2], "2026-12-01T02:00:00+01:00")
+    with pytest.raises(CsvValidationError) as exc:
+        create_split(replace(data, rows=(*rows[:-1], earlier)), config)
+    assert exc.value.code == "invalid_time_column"
+
+
+def test_multiclass_refuses_future_only_label_and_excess_classes(tmp_path):
+    data = write_dataset(tmp_path, [i % 2 for i in range(99)] + [2])
+    data = replace(data, columns=(*data.columns, "t"), rows=tuple(
+        (*row, str(i)) for i, row in enumerate(data.rows)))
+    cfg = replace(config_for(TaskType.MULTICLASS, None), split_protocol="time_series_split", time_column="t")
+    with pytest.raises(CsvValidationError) as exc:
+        create_split(data, cfg)
+    assert exc.value.code == "split_infeasible"
+    with pytest.raises(CsvValidationError) as exc:
+        create_split(data, cfg, RunConfig(limits=ResourceLimits(max_categories=2)))
+    assert exc.value.code == "too_many_classes"

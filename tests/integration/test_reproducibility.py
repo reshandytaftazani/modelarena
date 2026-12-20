@@ -98,6 +98,8 @@ def make_reproducibility_fixture(
     else:
         # Continuous non-linear target
         targets = [float(2.5 * x - 0.5 * (x**2) + rng.normal(0, 0.2)) for x in x_num]
+        if task == TaskType.MULTICLASS:
+            targets = np.digitize(x_num, [-1, 1]).tolist()
         config = DatasetConfig(
             task=task,
             target="target",

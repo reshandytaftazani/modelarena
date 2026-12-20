@@ -9,9 +9,31 @@
 3. Resolve feature exclusions using knowledge of prediction-time availability. In particular, exclude `duration` for Bank Marketing pre-call prediction. Neither random splitting nor a warning establishes that a feature is scientifically valid.
 4. Validate all records. Repeated selected typed features require explicit risk acknowledgement, including complete repeats and differing labels. Invalid records remain invalid after acknowledgement. No rows are silently removed. Detailed duplicate statistics are training-only.
 
-Random splitting assumes independent observations. Repeated subjects, households, groups, or temporal observations can violate that assumption even if all exact rows differ. Duplicate acknowledgement does not establish independence. Grouped and temporal evaluation are unsupported; use a scientifically appropriate protocol outside this MVP rather than interpreting these random-split results as reliable.
+Random splitting assumes independent observations. Duplicate acknowledgement cannot establish independence. Choose the protocol before the first configuration locks the dataset, target and task scope.
 
-## Freeze the holdout and folds
+## P2.2 task and split selection
+
+Use `POST /api/v1/datasets/{dataset_id}/configurations`. The following body selects multiclass classification with grouped validation.
+
+```json
+{
+  "task": "multiclass",
+  "target": "outcome",
+  "features": [{"name": "measurement", "dtype": "numeric"}],
+  "split_protocol": "group_kfold",
+  "group_column": "subject"
+}
+```
+
+- `multiclass` requires at least three distinct labels, up to the configured categorical limit (100 by default). Omit `positive_label`. The sorted original strings define indices 0 through K−1. Every fitting partition must contain all K classes. IID splits also require all classes in validation and holdout. A future-only class makes the split infeasible.
+- The four classical classifiers and CPU MLP return K probabilities. The MLP trains with cross-entropy on logits. Predictions use argmax. The exported model exposes the same column order in `classes`. Choose `macro_f1` (default, maximize) or `log_loss` (minimize) as `primary_metric` when creating the experiment. Macro F1 averages over the fixed class order and assigns zero to absent classes. Without probabilities, log loss is null with `probabilities_unavailable`, and macro F1 is null with `multiple_labels_required` if truth contains fewer than two labels. Invalid probability matrices are rejected.
+- All three tasks accept either advanced protocol. Omit all three split fields for the original IID behavior. Split keys must be separate from features and target. Declared keys require their matching protocol. Unknown columns, blank groups, invalid time order, and infeasible partitions return structured HTTP 422 errors. A conflicting locked holdout returns 409.
+- `group_kfold` uses the trimmed, nonempty `group_column` values. Seeded GroupShuffleSplit reserves 20% of whole groups (rounded up) for holdout and separately for MLP stopping. The row fraction can vary. GroupKFold partitions the remaining groups for outer CV and partitions each fitting set for nested tuning. Importance shuffles validation values only within the same group.
+- For `time_series_split`, replace `group_column` with `time_column`. Input rows must already have strictly increasing finite numeric or ISO 8601 timestamps. Ties and mixed naive/aware timestamps fail. Holdout and MLP stopping each use the latest 20% of their parent partition, rounded up with a two-row minimum. TimeSeriesSplit uses expanding training prefixes. The initial history has no out-of-fold predictions and is excluded from pooled diagnostics. A nontrivial permutation would send a later value to an earlier row. Temporal importance therefore samples earlier validation values with replacement, keeping the first row fixed. Interpret it as a historical perturbation score.
+- Advanced protocols try 5 through 2 outer folds with the selected splitter. Nested search uses that same protocol exclusively inside each outer fit and, for final retuning, on the full training partition. The API checks feasibility before registration. Training, validation and holdout require at least two rows each. Binary partitions require both labels. Preprocessing fits only the relevant fitting rows. Finalization uses the existing one-time holdout authorization.
+- SQLite v9 projects `splits.split_protocol` from the frozen manifest algorithm. Migration preserves prior JSON, checksums, jobs and scope locks. Unset options stay out of serialized configurations and exported packages.
+
+## Freeze the IID holdout and folds
 
 `create_split(parsed, config, RunConfig()) -> SplitManifest` defaults to split seed 42. The model seed is separate and does not affect partition creation. Fixed row identities are zero-based positions in the original parsed record order; persisted identities are sorted within each partition. Do not reorder rows before applying these identities.
 

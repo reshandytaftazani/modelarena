@@ -78,14 +78,14 @@ def stage_attempt(home: Path, job, context, run, dataset: dict, payload: dict, t
     for candidate in candidates:
         if candidate["family"] == "mlp":
             model_parameters = {
-                "architecture": "MLP(in_features->64->ReLU->32->ReLU->1)",
+                "architecture": f"MLP(in_features->64->ReLU->32->ReLU->{len(context.training.label_mapping) if task == TaskType.MULTICLASS else 1})",
                 "hidden_dims": [64, 32],
                 "lr": 1e-3,
                 "batch_size": 32,
                 "max_epochs": candidate["run_config"]["limits"]["max_epochs"],
                 "patience": 10,
                 "min_delta": 1e-6,
-                "loss": "BCEWithLogitsLoss" if task == TaskType.BINARY_CLASSIFICATION else "MSELoss",
+                "loss": task.mlp_loss,
             }
         else:
             model = make_classical(task, candidate["family"], candidate["model_seed"],

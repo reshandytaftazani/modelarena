@@ -143,6 +143,11 @@ def train_mlp(
         task = getattr(model, "task", TaskType.BINARY_CLASSIFICATION)
         loss_fn = get_task_loss(task)
 
+    def loss_for(prediction: torch.Tensor, target: torch.Tensor) -> torch.Tensor:
+        if isinstance(loss_fn, nn.CrossEntropyLoss):
+            target = target.reshape(-1).long()
+        return loss_fn(prediction, target)
+
     if optimizer is None:
         optimizer = create_optimizer(model)
 
@@ -209,7 +214,7 @@ def train_mlp(
                     batch_y = y_ep[start:end]
                     optimizer.zero_grad(set_to_none=True)
                     preds = model(batch_x)
-                    loss = loss_fn(preds, batch_y)
+                    loss = loss_for(preds, batch_y)
 
                     loss_val = float(loss.item())
                     if not isfinite(loss_val):
@@ -230,7 +235,7 @@ def train_mlp(
                     check_cancelled()
                     optimizer.zero_grad(set_to_none=True)
                     preds = model(batch_x)
-                    loss = loss_fn(preds, batch_y)
+                    loss = loss_for(preds, batch_y)
 
                     loss_val = float(loss.item())
                     if not isfinite(loss_val):
@@ -260,7 +265,7 @@ def train_mlp(
                     with torch.inference_mode():
                         if n_val <= 4096:
                             preds = model(v_feats)
-                            loss_val = float(loss_fn(preds, v_targs).item())
+                            loss_val = float(loss_for(preds, v_targs).item())
                             if not isfinite(loss_val):
                                 raise NonFiniteLossError(f"Non-finite val loss encountered at epoch {epoch}, batch 0: {loss_val}")
                             weighted_val_loss = loss_val
@@ -270,7 +275,7 @@ def train_mlp(
                                 check_cancelled()
                                 end = min(start + 4096, n_val)
                                 preds = model(v_feats[start:end])
-                                loss_val = float(loss_fn(preds, v_targs[start:end]).item())
+                                loss_val = float(loss_for(preds, v_targs[start:end]).item())
                                 if not isfinite(loss_val):
                                     raise NonFiniteLossError(f"Non-finite val loss encountered at epoch {epoch}, batch {batch_idx}: {loss_val}")
                                 total_val_loss += loss_val * (end - start)
@@ -282,7 +287,7 @@ def train_mlp(
                         for batch_idx, (val_x, val_y) in enumerate(val_loader):
                             check_cancelled()
                             preds = model(val_x)
-                            loss = loss_fn(preds, val_y)
+                            loss = loss_for(preds, val_y)
 
                             loss_val = float(loss.item())
                             if not isfinite(loss_val):
@@ -351,6 +356,7 @@ def subset_view(view: TrainingView, ids: tuple[int, ...], positions: dict[int, i
         tuple(view.rows[positions[i]] for i in ids),
         tuple(view.targets[positions[i]] for i in ids),
         view.label_mapping,
+        tuple(view.groups[positions[i]] for i in ids) if view.groups else (),
     )
 
 
@@ -513,7 +519,7 @@ def train_mlp_fold(
 
     in_features = x_inner_fit.shape[1]
     task = view.config.task
-    model = make_mlp(in_features=in_features, seed=derived_seed, task=task)
+    model = make_mlp(in_features=in_features, seed=derived_seed, task=task, num_classes=len(view.label_mapping))
     optimizer = create_optimizer(model, lr=1e-3)
 
     def optimizer_snapshot() -> dict:

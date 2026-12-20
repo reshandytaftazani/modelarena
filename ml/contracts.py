@@ -9,6 +9,19 @@ from typing import Any
 class TaskType(StrEnum):
     BINARY_CLASSIFICATION = "binary_classification"
     REGRESSION = "regression"
+    MULTICLASS = "multiclass"
+
+    @property
+    def default_metric(self) -> str:
+        if self == TaskType.MULTICLASS:
+            return "macro_f1"
+        return "rmse" if self == TaskType.REGRESSION else "f1"
+
+    @property
+    def mlp_loss(self) -> str:
+        if self == TaskType.MULTICLASS:
+            return "CrossEntropyLoss"
+        return "MSELoss" if self == TaskType.REGRESSION else "BCEWithLogitsLoss"
 
 
 class FeatureType(StrEnum):
@@ -51,6 +64,9 @@ class DatasetConfig:
     features: FeatureSchema
     positive_label: str | None = None
     acknowledge_duplicates: bool = False
+    split_protocol: str | None = None
+    group_column: str | None = None
+    time_column: str | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.task, TaskType) or not isinstance(self.features, FeatureSchema):
@@ -65,7 +81,28 @@ class DatasetConfig:
             if not isinstance(self.positive_label, str) or not self.positive_label.strip():
                 raise ValueError("Explicit positive label required")
         elif self.positive_label is not None:
-            raise ValueError("Regression does not have a positive label")
+            raise ValueError("Only binary classification has a positive label")
+        if self.split_protocol is None and self.group_column is None and self.time_column is None:
+            return
+        if self.split_protocol == "group_kfold" and self.time_column is None:
+            column = self.group_column
+        elif self.split_protocol == "time_series_split" and self.group_column is None:
+            column = self.time_column
+        else:
+            raise ValueError("Declare exactly one matching split protocol and column")
+        if (not isinstance(column, str) or not column.strip() or column == self.target
+                or column in {c.name for c in self.features.columns}):
+            raise ValueError("Split column must be separate from features and target")
+
+    def split_options(self) -> dict[str, str]:
+        return {key: value for key in ("split_protocol", "group_column", "time_column")
+                if (value := getattr(self, key)) is not None}
+
+    def to_dict(self) -> dict[str, Any]:
+        """Omit unset protocol fields to preserve pre-P2.2 JSON and hashes."""
+        return {"task": self.task, "target": self.target, "features": asdict(self.features),
+                "positive_label": self.positive_label, "acknowledge_duplicates": self.acknowledge_duplicates,
+                **self.split_options()}
 
 
 FeatureValue = float | str | bool | None
@@ -81,6 +118,7 @@ class ConfiguredDataset:
     label_mapping: tuple[tuple[str, int], ...]
     excluded_columns: tuple[str, ...]
     canonical_sha256: str
+    groups: tuple[str, ...] = field(default=(), repr=False)
 
 
 @dataclass(frozen=True, slots=True)
@@ -96,6 +134,7 @@ class TrainingView:
     rows: tuple[tuple[FeatureValue, ...], ...] = field(repr=False)
     targets: tuple[int | float, ...] = field(repr=False)
     label_mapping: tuple[tuple[str, int], ...]
+    groups: tuple[str, ...] = field(default=(), repr=False)
 
     def __post_init__(self) -> None:
         if not isinstance(self.config, DatasetConfig):
@@ -190,7 +229,7 @@ class SplitManifest:
         if type(self.schema_version) is not int or self.schema_version != 1:
             raise ValueError("Unsupported split manifest schema")
         _check_seed(self.split_seed, "split seed")
-        if self.algorithm not in ("stratified_kfold", "kfold"):
+        if self.algorithm not in ("stratified_kfold", "kfold", "group_kfold", "time_series_split"):
             raise ValueError("Unsupported fold algorithm")
         if not isinstance(self.splitter_version, str) or not self.splitter_version or len(self.splitter_version) > 100:
             raise ValueError("Splitter library version must be recorded")
@@ -218,12 +257,21 @@ class SplitManifest:
         if tuple(fold.fold_index for fold in self.folds) != tuple(range(self.fold_count)):
             raise ValueError("Fold indices must be ordered and complete")
         train = set(self.train_row_ids)
-        for fold in self.folds:
-            if set(fold.fit_row_ids) | set(fold.validation_row_ids) != train:
-                raise ValueError("Each fold must partition exactly the training rows")
-        validation_ids = [i for fold in self.folds for i in fold.validation_row_ids]
-        if len(validation_ids) != len(train) or set(validation_ids) != train:
-            raise ValueError("Every training row must be validated exactly once")
+        if self.algorithm == "time_series_split":
+            prefix = self.folds[0].fit_row_ids
+            for fold in self.folds:
+                if fold.fit_row_ids != prefix or fold.inner.fit_row_ids + fold.inner.validation_row_ids != prefix:
+                    raise ValueError("Temporal folds require expanding, ordered prefixes")
+                prefix += fold.validation_row_ids
+            if prefix != self.train_row_ids or prefix[-1] >= self.holdout_row_ids[0]:
+                raise ValueError("Temporal validation and holdout must be strictly later")
+        else:
+            for fold in self.folds:
+                if set(fold.fit_row_ids) | set(fold.validation_row_ids) != train:
+                    raise ValueError("Each fold must partition exactly the training rows")
+            validation_ids = [i for fold in self.folds for i in fold.validation_row_ids]
+            if len(validation_ids) != len(train) or set(validation_ids) != train:
+                raise ValueError("Every training row must be validated exactly once")
         if self.fold_reason == "preferred_five_folds":
             if self.fold_count != 5 or self.fold_warning:
                 raise ValueError("Preferred five folds cannot carry an adaptation warning")
@@ -470,9 +518,9 @@ class FoldTuningResult:
     def __post_init__(self) -> None:
         if self.strategy != "nested_randomized_search_cv":
             raise ValueError("Unsupported tuning strategy")
-        if self.metric not in ("f1", "average_precision", "rmse", "mae"):
+        if self.metric not in ("f1", "average_precision", "macro_f1", "log_loss", "rmse", "mae"):
             raise ValueError("Unsupported tuning metric")
-        expected_direction = "minimize" if self.metric in ("rmse", "mae") else "maximize"
+        expected_direction = "minimize" if self.metric in ("rmse", "mae", "log_loss") else "maximize"
         if self.direction != expected_direction:
             raise ValueError("Tuning direction does not match metric")
         if (
@@ -536,7 +584,7 @@ class RunConfig:
         if not isinstance(self.family, str) or not self.family:
             raise ValueError("Model family must be nonempty")
         if self.primary_metric is not None and self.primary_metric not in (
-            "f1", "average_precision", "rmse", "mae",
+            "f1", "average_precision", "macro_f1", "log_loss", "rmse", "mae",
         ):
             raise ValueError("Unsupported primary metric")
         if self.tuning is not None and not isinstance(self.tuning, TuningConfig):
@@ -584,6 +632,18 @@ class TrainingContext:
 
     training: TrainingView
     split: SplitManifest
+
+    def __post_init__(self) -> None:
+        config = self.training.config
+        if config.split_protocol and config.split_protocol != self.split.algorithm:
+            raise ValueError("Training protocol does not match the manifest")
+        if config.group_column:
+            groups = dict(zip(self.training.row_ids, self.training.groups, strict=True))
+            for fold in self.split.folds:
+                for partition in (fold, fold.inner):
+                    fit = {groups[i] for i in partition.fit_row_ids}
+                    if any(groups[i] in fit for i in partition.validation_row_ids):
+                        raise ValueError("Training and validation groups overlap")
 
 
 @dataclass(frozen=True, slots=True)

@@ -88,6 +88,8 @@ def _primary_metric_score(
     score: NDArray | None,
 ) -> float | None:
     """Compute only the primary metric using the exact formulas of score_predictions."""
+    if task == TaskType.MULTICLASS:
+        return score_predictions(task, truth, prediction, score).get(primary_metric).value
     if task == TaskType.BINARY_CLASSIFICATION:
         if primary_metric == "f1":
             pred = np.asarray(prediction, dtype=np.float64)
@@ -144,6 +146,8 @@ def compute_fold_permutation_importance(
     preprocessor: FoldPreprocessor,
     encoded_validation: NDArray,
     validation_targets: Sequence[int | float] | NDArray,
+    groups: tuple[str, ...] = (),
+    temporal: bool = False,
     predict_fn: Callable[[NDArray], tuple[NDArray, NDArray | None]],
     baseline_score: float | None,
     fold_index: int,
@@ -176,6 +180,12 @@ def compute_fold_permutation_importance(
     base = float(baseline_score)
 
     n_rows = encoded_validation.shape[0]
+    blocks: dict[str, list[int]] = {}
+    if groups:
+        if len(groups) != n_rows or temporal:
+            raise ValueError("Invalid validation groups")
+        for i, group in enumerate(groups):
+            blocks.setdefault(group, []).append(i)
     rng = np.random.default_rng(derive_importance_seed(model_seed, fold_index))
     work = np.array(encoded_validation, copy=True)
     drops_by_feature: dict[str, tuple[float, ...]] = {}
@@ -187,7 +197,16 @@ def compute_fold_permutation_importance(
         drops: list[float] = []
         try:
             for _ in range(repeats):
-                perm = rng.permutation(n_rows)
+                if temporal:
+                    # A nonidentity permutation would send future values backwards.
+                    # Sample only earlier validation rows, keeping the first fixed.
+                    perm = rng.integers(0, np.maximum(1, np.arange(n_rows)))
+                elif blocks:
+                    perm = np.arange(n_rows)
+                    for block in blocks.values():
+                        perm[block] = rng.permutation(block)
+                else:
+                    perm = rng.permutation(n_rows)
                 work[:, col_slice] = original[perm]
                 pred, prob = predict_fn(work)
                 perm_score = _primary_metric_score(task, primary_metric, y, pred, prob)

@@ -121,4 +121,5 @@ def load_training_partition(repository: JobRepository, experiment_id: str, confi
         raise ValueError("Invalid training records")
     data = ValidatedDataset(columns, rows, len(content), "", split.dataset_sha256)
     configured = configure_dataset(data, config)
-    return TrainingView(config, split.train_row_ids, configured.rows, configured.targets, configured.label_mapping)
+    return TrainingView(config, split.train_row_ids, configured.rows, configured.targets,
+                        configured.label_mapping, configured.groups)

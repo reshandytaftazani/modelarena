@@ -20,7 +20,8 @@ def parse_config(raw: dict) -> DatasetConfig:
     return DatasetConfig(TaskType(raw["task"]), raw["target"],
                          FeatureSchema(tuple(FeatureColumn(c["name"], FeatureType(c["dtype"]))
                                              for c in raw["features"]["columns"])),
-                         raw["positive_label"], raw["acknowledge_duplicates"])
+                         raw["positive_label"], raw["acknowledge_duplicates"],
+                         raw.get("split_protocol"), raw.get("group_column"), raw.get("time_column"))
 
 
 def configure(repository: JobRepository, dataset_id: str, config: DatasetConfig,
@@ -70,10 +71,20 @@ def create_experiment(repository: JobRepository, configuration_id: str, primary_
     import hashlib, os, stat
     from apps.api.services.datasets import upload_root
 
-    primary = run.primary_metric or ("f1" if config.task == TaskType.BINARY_CLASSIFICATION else "rmse")
+    primary = run.primary_metric or config.task.default_metric
     direction = metric_direction(config.task, primary)
     make_classical(config.task, run.family, run.model_seed)
     run_json = _json(run_config_dict(run))
+    if config.split_protocol and tuning:
+        from ml.data.splits import validate_protocol_search
+        # configure() always registers an initial experiment for this frozen split.
+        with repository._connection() as db:
+            initial = db.execute("SELECT experiment_id FROM experiments WHERE configuration_id=? LIMIT 1",
+                                 (configuration_id,)).fetchone()
+        if initial is None:
+            raise NotFoundError("Experiment not found")
+        prepared, _ = load_refit_experiment(repository, initial[0])
+        validate_protocol_search(prepared.context.training, prepared.context.split, tuning.inner_folds)
 
     # Fast path: reuse frozen configuration, split, profile, and partitions already persisted
     # by configure() after verifying source.csv integrity and partition presence.
@@ -164,7 +175,7 @@ def _load_experiment(repository: JobRepository, experiment_id: str, *, training_
     run = RunConfig(**raw_run)
     config = parse_config(json.loads(row["config_json"]))
     split = parse_manifest(row["manifest_json"].encode("utf-8"))
-    if training_partition:
+    if training_partition or config.split_protocol or config.task == TaskType.MULTICLASS:
         from apps.api.services.partitions import load_training_partition
         view = load_training_partition(repository, experiment_id, config, split, run.limits)
     else:

@@ -47,7 +47,7 @@ _PARAM_SPACES: dict[tuple[TaskType, str], dict[str, tuple[HyperparamValue, ...]]
 
 
 def classical_families(task: TaskType) -> tuple[str, ...]:
-    if task == TaskType.BINARY_CLASSIFICATION and isinstance(task, TaskType):
+    if task != TaskType.REGRESSION and isinstance(task, TaskType):
         return ("dummy", "logistic", "random_forest", "hist_gradient_boosting")
     if task == TaskType.REGRESSION and isinstance(task, TaskType):
         return ("dummy", "ridge", "random_forest", "hist_gradient_boosting")
@@ -56,7 +56,7 @@ def classical_families(task: TaskType) -> tuple[str, ...]:
 
 def model_families(task: TaskType) -> tuple[str, ...]:
     """Unified registry of all supported families per task (classical and MLP)."""
-    if task == TaskType.BINARY_CLASSIFICATION and isinstance(task, TaskType):
+    if task != TaskType.REGRESSION and isinstance(task, TaskType):
         return ("dummy", "logistic", "random_forest", "hist_gradient_boosting", "mlp")
     if task == TaskType.REGRESSION and isinstance(task, TaskType):
         return ("dummy", "ridge", "random_forest", "hist_gradient_boosting", "mlp")
@@ -67,7 +67,8 @@ def classical_param_space(task: TaskType, family: str) -> dict[str, tuple[Hyperp
     """Return a fresh copy of the closed, typed hyperparameter grid for one family."""
     if not isinstance(family, str) or family not in classical_families(task):
         raise ValueError("Unsupported task or classical family")
-    return dict(_PARAM_SPACES[(task, family)])
+    registry_task = TaskType.BINARY_CLASSIFICATION if task == TaskType.MULTICLASS else task
+    return dict(_PARAM_SPACES[(registry_task, family)])
 
 
 def validate_classical_params(
@@ -133,7 +134,7 @@ def make_classical(
     if type(seed) is not int or not 0 <= seed < 2**32:
         raise ValueError("Model seed must be an unsigned 32-bit integer")
     checked = validate_classical_params(task, family, params) if params is not None else {}
-    classification = task == TaskType.BINARY_CLASSIFICATION
+    classification = task != TaskType.REGRESSION
     if family == "dummy":
         return DummyClassifier(strategy="prior", random_state=seed) if classification else DummyRegressor(strategy="mean")
     if family == "logistic":

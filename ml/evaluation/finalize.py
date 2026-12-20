@@ -99,6 +99,15 @@ def _score_holdout(model, view: HoldoutView, task: TaskType) -> tuple[MetricBund
     dtype = np.float32 if model.plan.epoch_budget else np.float64
     encoded = model.preprocessor.transform(training_view, dtype=dtype)
     y_true = np.asarray(view.targets)
+    if task == TaskType.MULTICLASS:
+        if model.plan.epoch_budget is not None:
+            import torch
+            model.model.eval()
+            with torch.inference_mode():
+                probabilities = torch.softmax(model.model(torch.from_numpy(encoded)), dim=1).numpy()
+        else:
+            probabilities = model.model.predict_proba(encoded)
+        return score_predictions(task, y_true, probabilities.argmax(axis=1), probabilities), None
     if task == TaskType.BINARY_CLASSIFICATION:
         if model.plan.epoch_budget is not None:
             import torch
@@ -195,7 +204,7 @@ def validate_final_result_payload(payload: object, expected: object = None) -> b
     if not isinstance(payload["candidate_id"], str) or not payload["candidate_id"].strip():
         return False
     task_val = payload["task"].value if hasattr(payload["task"], "value") else str(payload["task"])
-    if task_val not in (TaskType.BINARY_CLASSIFICATION.value, TaskType.REGRESSION.value):
+    if task_val not in tuple(TaskType):
         return False
     if not isinstance(payload["primary_metric"], str) or not payload["primary_metric"].strip():
         return False

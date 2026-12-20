@@ -18,9 +18,9 @@ MAX_HIDDEN_LAYERS = 8
 
 
 class MLP(nn.Module):
-    """Feedforward network with ReLU activations and a scalar output."""
+    """Feedforward network with ReLU activations and task-specific logits or scalar output."""
 
-    def __init__(self, in_features: int, hidden_dims: tuple[int, ...] = (64, 32)):
+    def __init__(self, in_features: int, hidden_dims: tuple[int, ...] = (64, 32), outputs: int = 1):
         super().__init__()
         layers: list[nn.Module] = []
         prev_dim = in_features
@@ -28,8 +28,7 @@ class MLP(nn.Module):
             layers.append(nn.Linear(prev_dim, dim))
             layers.append(nn.ReLU())
             prev_dim = dim
-        # Scalar linear output (logits for classification, raw prediction for regression)
-        layers.append(nn.Linear(prev_dim, 1))
+        layers.append(nn.Linear(prev_dim, outputs))
         self.net = nn.Sequential(*layers)
         self.to(torch.device("cpu"))
 
@@ -49,6 +48,7 @@ def make_mlp(
     task: TaskType | None = None,
     *,
     in_features: int | None = None,
+    num_classes: int | None = None,
 ) -> MLP:
     """Construct an MLP with bounded hidden dimensions and deterministic seed."""
     actual_task = task
@@ -81,19 +81,26 @@ def make_mlp(
             raise ValueError("seed must be an unsigned 32-bit integer")
         torch.manual_seed(seed)
 
-    model = MLP(actual_in_features, dims)
+    outputs = 1
+    if actual_task == TaskType.MULTICLASS:
+        if type(num_classes) is not int or num_classes < 3:
+            raise ValueError("Multiclass MLP requires at least three classes")
+        outputs = num_classes
+    model = MLP(actual_in_features, dims, outputs)
     if actual_task is not None:
         model.task = actual_task  # type: ignore[attr-defined]
     return model
 
 
 def get_task_loss(task: TaskType) -> nn.Module:
-    """Return task loss module: BCEWithLogitsLoss for classification, MSELoss for regression."""
+    """Match scalar binary logits, multiclass logits or regression values to their loss."""
     if task == TaskType.BINARY_CLASSIFICATION:
         return nn.BCEWithLogitsLoss()
+    if task == TaskType.MULTICLASS:
+        return nn.CrossEntropyLoss()
     if task == TaskType.REGRESSION:
         return nn.MSELoss()
-    raise ValueError("Unsupported task: expected TaskType.BINARY_CLASSIFICATION or TaskType.REGRESSION")
+    raise ValueError("Unsupported task")
 
 
 class ArrayDataset(Dataset):

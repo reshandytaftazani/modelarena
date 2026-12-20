@@ -245,9 +245,13 @@ def freeze_refit(context: TrainingContext, selection: FrozenSelection, candidate
                 raise ValueError("Fold stopping evidence does not match the frozen policy")
             best.append(actual_best)
     budget = min(100, max(1, math.ceil(median(best)))) if best else None
+    training_payload = asdict(context.training)
+    training_payload["config"] = context.training.config.to_dict()
+    if not context.training.groups:
+        del training_payload["groups"]
     return RefitPlan(selection, digest_bytes(canonical_bytes(_candidate_evidence_dict(candidate))),
                      context.split.dataset_sha256,
-                     digest_bytes(canonical_bytes(asdict(context.training))), budget, tuple(best))
+                     digest_bytes(canonical_bytes(training_payload)), budget, tuple(best))
 
 
 def _refit_cancelled(control):
@@ -324,7 +328,8 @@ def refit_selected(context: TrainingContext, plan: RefitPlan, candidate: Candida
         else:
             encoded = preprocessor.fit_transform(context.training, dtype=np.float32)
             check_cancelled()
-            model = make_mlp(in_features=encoded.shape[1], seed=candidate.model_seed, task=candidate.task)
+            model = make_mlp(in_features=encoded.shape[1], seed=candidate.model_seed, task=candidate.task,
+                             num_classes=len(context.training.label_mapping))
             loader = create_dataloader(encoded, np.asarray(context.training.targets, dtype=np.float32),
                                        batch_size=32, shuffle=True, seed=candidate.model_seed)
             with threadpool_limits(limits=1, user_api="blas"):
@@ -401,7 +406,7 @@ def save_internal_artifact(private_root: Path, model: TrustedModel) -> InternalA
         import torch
         parameters = {"input_features": model.model.net[0].in_features, "hidden_dims": [64, 32],
                       "batch_size": 32, "optimizer": "Adam", "learning_rate": 0.001,
-                      "loss": "BCEWithLogitsLoss" if model.plan.selection.task.value == "binary_classification" else "MSELoss"}
+                      "loss": model.plan.selection.task.mlp_loss}
         with (staging / "weights.pt").open("xb") as stream:
             torch.save(model.model.state_dict(), stream)
             stream.flush()
@@ -418,7 +423,7 @@ def save_internal_artifact(private_root: Path, model: TrustedModel) -> InternalA
                 "finalization_id": selection.finalization_id, "split_sha256": selection.split_sha256,
                 "config_sha256": selection.config_sha256, "family": selection.family, "task": selection.task,
                 "model_seed": selection.model_seed, "resource_limits": asdict(selection.resource_limits),
-                "dataset_sha256": model.plan.dataset_sha256, "dataset_config": asdict(model.preprocessor._config),
+                "dataset_sha256": model.plan.dataset_sha256, "dataset_config": model.preprocessor._config.to_dict(),
                 "training_view_sha256": model.plan.training_view_sha256,
                 "model_parameters": parameters,
                 "evidence_sha256": model.plan.evidence_sha256, "best_epochs": model.plan.best_epochs,

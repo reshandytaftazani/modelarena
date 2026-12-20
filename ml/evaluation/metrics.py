@@ -4,19 +4,24 @@ import math
 
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
-from sklearn.metrics import average_precision_score, precision_recall_curve, roc_auc_score, roc_curve
+from sklearn.metrics import f1_score, log_loss, average_precision_score, precision_recall_curve, roc_auc_score, roc_curve
 
 from ml.contracts import DiagnosticPoint, MetricBundle, MetricValue, OofDiagnostics, TaskType
+
+
+METRICS = {
+    TaskType.BINARY_CLASSIFICATION: ("f1", "precision", "recall", "roc_auc", "average_precision"),
+    TaskType.MULTICLASS: ("macro_f1", "log_loss"),
+    TaskType.REGRESSION: ("mae", "rmse", "r2"),
+}
 
 
 def metric_direction(task: TaskType, name: str) -> str:
     if not isinstance(task, TaskType):
         raise ValueError("Explicit task required")
-    names = (("f1", "precision", "recall", "roc_auc", "average_precision")
-             if task == TaskType.BINARY_CLASSIFICATION else ("mae", "rmse", "r2"))
-    if name not in names:
+    if name not in METRICS[task]:
         raise ValueError("Metric does not belong to task")
-    return "minimize" if name in ("mae", "rmse") else "maximize"
+    return "minimize" if name in ("mae", "rmse", "log_loss") else "maximize"
 
 
 def _vector(values: ArrayLike, name: str) -> NDArray:
@@ -49,6 +54,27 @@ def score_predictions(task: TaskType, truth: ArrayLike, prediction: ArrayLike,
     predicted = _vector(prediction, "Prediction")
     if y.shape != predicted.shape:
         raise ValueError("Truth and prediction must align")
+    if task == TaskType.MULTICLASS:
+        for labels in (y, predicted):
+            if np.any(labels < 0) or np.any(labels != np.floor(labels)):
+                raise ValueError("Expected nonnegative encoded class indices")
+        classes = None
+        loss = MetricValue("log_loss", None, "probabilities_unavailable")
+        if score is not None:
+            probs = np.asarray(score, dtype=np.float64)
+            if (probs.ndim != 2 or probs.shape[0] != len(y) or probs.shape[1] < 3
+                    or not np.isfinite(probs).all() or np.any((probs < 0) | (probs > 1))
+                    or not np.allclose(probs.sum(axis=1), 1, rtol=0, atol=1e-6)
+                    or np.any(y >= probs.shape[1]) or not np.array_equal(predicted, probs.argmax(axis=1))):
+                raise ValueError("Expected aligned multiclass probabilities and argmax predictions")
+            classes = np.arange(probs.shape[1])
+            probs = probs / probs.sum(axis=1, keepdims=True)
+            loss = MetricValue("log_loss", float(log_loss(y, probs, labels=classes)))
+        macro = (MetricValue("macro_f1", None, "multiple_labels_required")
+                 if classes is None and len(np.unique(y)) < 2 else
+                 MetricValue("macro_f1", float(f1_score(y, predicted, labels=classes,
+                                                       average="macro", zero_division=0))))
+        return MetricBundle(task, len(y), (macro, loss))
     if task == TaskType.BINARY_CLASSIFICATION:
         if not np.isin(y, (0, 1)).all() or not np.isin(predicted, (0, 1)).all():
             raise ValueError("Binary labels must be encoded as 0 and 1")
@@ -101,7 +127,8 @@ def _sample_indices(length: int, cap: int) -> tuple[int, ...]:
     return tuple(i * (length - 1) // (cap - 1) for i in range(cap))
 
 
-def oof_diagnostics(task: TaskType, points: tuple[DiagnosticPoint, ...], cap: int) -> OofDiagnostics:
+def oof_diagnostics(task: TaskType, points: tuple[DiagnosticPoint, ...], cap: int,
+                    multiclass_scores: dict[int, NDArray] | None = None) -> OofDiagnostics:
     """Aggregate all held-out fold predictions before limiting display points."""
     if type(cap) is not int or cap < 1 or not points:
         raise ValueError("OOF diagnostics require observations and a positive cap")
@@ -117,7 +144,8 @@ def oof_diagnostics(task: TaskType, points: tuple[DiagnosticPoint, ...], cap: in
             if point.probability is None:
                 raise ValueError("Probability must be a finite numeric vector")
             probabilities.append(point.probability)
-    metrics = score_predictions(task, truth, predictions, probabilities)
+    scores = ([multiclass_scores[p.row_id] for p in ordered] if multiclass_scores is not None else probabilities)
+    metrics = score_predictions(task, truth, predictions, scores)
     roc_points: tuple[tuple[float, float], ...] = ()
     pr_points: tuple[tuple[float, float], ...] = ()
     if task == TaskType.BINARY_CLASSIFICATION and len(set(truth)) == 2:

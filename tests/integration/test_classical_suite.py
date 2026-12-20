@@ -21,7 +21,7 @@ def prepared_fixture(tmp_path, task, run=None):
     path = tmp_path / "input.csv"
     path.write_text("x,category,target\n" + "\n".join(
         f"{i},group-{i % 3},{'yes' if i % 2 else 'no'}" if task == TaskType.BINARY_CLASSIFICATION
-        else f"{i},group-{i % 3},{i * 1.5}" for i in range(100)), encoding="utf-8")
+        else f"{i},group-{i % 3},{i % 3 if task == TaskType.MULTICLASS else i * 1.5}" for i in range(100)), encoding="utf-8")
     config = DatasetConfig(task, "target", FeatureSchema((
         FeatureColumn("x", FeatureType.NUMERIC), FeatureColumn("category", FeatureType.CATEGORICAL),
     )), positive_label="yes" if task == TaskType.BINARY_CLASSIFICATION else None)

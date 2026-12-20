@@ -49,12 +49,18 @@ def test_forest_rejects_unbounded_or_invalid_threads(threads):
 def test_models_produce_finite_predictions_and_binary_positive_scores(task):
     x = np.arange(80, dtype=float).reshape(40, 2)
     y = np.arange(40) % 2 if task == TaskType.BINARY_CLASSIFICATION else np.arange(40, dtype=float)
+    if task == TaskType.MULTICLASS:
+        y = np.arange(40) % 3
     for family in classical_families(task):
         model = make_classical(task, family, 77).fit(x, y)
         assert np.isfinite(model.predict(x)).all()
         if task == TaskType.BINARY_CLASSIFICATION:
             scores = model.predict_proba(x)[:, list(model.classes_).index(1)]
             assert np.isfinite(scores).all() and np.all((scores >= 0) & (scores <= 1))
+        if task == TaskType.MULTICLASS:
+            scores = model.predict_proba(x)
+            assert scores.shape == (len(x), 3)
+            np.testing.assert_allclose(scores.sum(axis=1), 1)
 
 
 def test_registry_rejects_untrusted_inputs():

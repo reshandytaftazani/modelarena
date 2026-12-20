@@ -10,6 +10,7 @@ inner and outer validation never overlap. Duplicate acknowledgement is an
 integrity gate, not proof of row independence.
 """
 
+from collections import Counter
 import hashlib
 import json
 import math
@@ -20,7 +21,10 @@ from pathlib import Path
 
 import numpy as np
 import sklearn
-from sklearn.model_selection import KFold, StratifiedKFold, StratifiedShuffleSplit, train_test_split
+from sklearn.model_selection import (
+    GroupKFold, GroupShuffleSplit, KFold, StratifiedKFold, StratifiedShuffleSplit,
+    TimeSeriesSplit, train_test_split,
+)
 
 from ml.contracts import (
     ConfiguredDataset, DatasetConfig, FoldManifest, InnerSplit, RunConfig, SplitManifest,
@@ -34,7 +38,8 @@ HOLDOUT_FRACTION = 0.2
 PREFERRED_FOLDS = 5
 INNER_VALIDATION_FRACTION = 0.2
 INNER_SEED_STEP = 101
-_ALGORITHMS = {TaskType.BINARY_CLASSIFICATION: "stratified_kfold", TaskType.REGRESSION: "kfold"}
+_ALGORITHMS = {TaskType.BINARY_CLASSIFICATION: "stratified_kfold",
+               TaskType.MULTICLASS: "stratified_kfold", TaskType.REGRESSION: "kfold"}
 
 
 def _infeasible(message: str) -> CsvValidationError:
@@ -45,7 +50,7 @@ def _infeasible(message: str) -> CsvValidationError:
 def _inner_infeasible() -> CsvValidationError:
     return CsvValidationError(
         "inner_split_infeasible",
-        "The training partition cannot provide a two-label inner early-stopping split.",
+        "The training partition cannot provide a valid inner early-stopping split.",
     )
 
 
@@ -64,6 +69,7 @@ def _partition_digest(data: ValidatedDataset, label: str, row_ids: tuple[int, ..
 
 def _config_digest(config: DatasetConfig) -> str:
     payload = json.dumps({
+        **config.split_options(),
         "task": str(config.task),
         "target": config.target,
         "features": [[column.name, str(column.dtype)] for column in config.features.columns],
@@ -75,7 +81,7 @@ def _config_digest(config: DatasetConfig) -> str:
 
 
 def _inner_labels(labels: list[int], size: int, seed: int) -> tuple[list[int], list[int]] | None:
-    """Stratified inner positions keeping both labels on each side."""
+    """Stratified inner positions keeping all labels on each side."""
     splitter = StratifiedShuffleSplit(n_splits=1, test_size=size, random_state=seed)
     try:
         fit, validation = next(splitter.split(np.zeros((len(labels), 1)), labels))
@@ -83,7 +89,7 @@ def _inner_labels(labels: list[int], size: int, seed: int) -> tuple[list[int], l
         return None
     fit_labels = {labels[i] for i in fit}
     validation_labels = {labels[i] for i in validation}
-    if len(fit_labels) < 2 or len(validation_labels) < 2 or len(fit) < 2 or len(validation) < 2:
+    if fit_labels != set(labels) or validation_labels != fit_labels or len(fit) < 2 or len(validation) < 2:
         return None
     return list(fit), list(validation)
 
@@ -119,7 +125,14 @@ def create_inner_split(
         )
         return InnerSplit(tuple(sorted(fit_row_ids[int(i)] for i in fit)),
                           tuple(sorted(fit_row_ids[int(i)] for i in validation)), minimum > preferred, seed)
-    if set(labels) != {0, 1} or min(labels.count(0), labels.count(1)) < 2:
+    counts = Counter(labels)
+    if task == TaskType.MULTICLASS:
+        if len(counts) < 3:
+            raise _inner_infeasible()
+        minimum = max(minimum, len(counts))
+    elif set(labels) != {0, 1}:
+        raise _inner_infeasible()
+    if min(counts.values()) < 2:
         raise _inner_infeasible()
     pair = _inner_labels(labels, minimum, seed)
     size = minimum
@@ -151,9 +164,9 @@ def _feasible_folds(
     targets = tuple(labels)
     labels = [targets[i] for i in train_ids]
     matrix = np.zeros((len(train_ids), 1))
-    if task == TaskType.BINARY_CLASSIFICATION:
+    if task != TaskType.REGRESSION:
         splitter = StratifiedKFold(n_splits=folds, shuffle=True, random_state=seed)
-        minority = min(labels.count(0), labels.count(1))
+        minority = min(Counter(labels).values())
         if minority < folds:
             return None
     else:
@@ -168,10 +181,10 @@ def _feasible_folds(
         validation_ids = tuple(sorted(train_ids[i] for i in validation))
         if len(fit_ids) < 2 or len(validation_ids) < 2:
             return None
-        if task == TaskType.BINARY_CLASSIFICATION:
+        if task != TaskType.REGRESSION:
             fit_labels = {labels[i] for i in fit}
             validation_labels = {labels[i] for i in validation}
-            if len(fit_labels) < 2 or len(validation_labels) < 2:
+            if fit_labels != set(labels) or validation_labels != fit_labels:
                 return None
         try:
             inner = create_inner_split(fit_ids, targets, task, _seed(seed, fold_index))
@@ -189,20 +202,20 @@ def _holdout_indices(
     holdout_size = max(2, math.ceil(HOLDOUT_FRACTION * count))
     if holdout_size >= count:
         raise _infeasible("The dataset is too small for a training and holdout partition.")
-    if task == TaskType.BINARY_CLASSIFICATION:
+    if task != TaskType.REGRESSION:
         labels = list(targets)
-        if min(labels.count(0), labels.count(1)) < 2:
-            raise _infeasible("Both labels need at least two rows for a stratified holdout.")
+        if min(Counter(labels).values()) < 2:
+            raise _infeasible("All classes need at least two rows for a stratified holdout.")
         try:
             train, holdout = train_test_split(
                 positions, test_size=holdout_size, random_state=seed, shuffle=True, stratify=labels,
             )
         except ValueError:
             raise _infeasible(
-                "The holdout cannot contain both labels with enough rows; provide more minority rows."
+                "The holdout cannot contain all labels with enough rows; provide more minority rows."
             ) from None
-        if len({labels[i] for i in holdout}) < 2 or len({labels[i] for i in train}) < 2:
-            raise _infeasible("Every partition must contain both labels.")
+        if {labels[i] for i in holdout} != set(labels) or {labels[i] for i in train} != set(labels):
+            raise _infeasible("Every partition must contain all labels.")
     else:
         train, holdout = train_test_split(
             positions, test_size=holdout_size, random_state=seed, shuffle=True,
@@ -210,6 +223,87 @@ def _holdout_indices(
         if len(train) < 4 or len(holdout) < 2:
             raise _infeasible("Regression needs at least two holdout rows and four training rows.")
     return tuple(sorted(int(i) for i in train)), tuple(sorted(int(i) for i in holdout))
+
+
+def protocol_folds(config: DatasetConfig, groups: tuple[str, ...], targets: tuple[int | float, ...],
+                   count: int) -> list[tuple[np.ndarray, np.ndarray]]:
+    """Position pairs shared by outer CV, nested search and full-train retuning."""
+    x = np.arange(len(targets))
+    if config.split_protocol == "group_kfold":
+        if len(groups) != len(x) or len(set(groups)) < count:
+            return []
+        pairs = GroupKFold(count).split(x, groups=groups)
+    elif config.split_protocol == "time_series_split":
+        if len(x) <= count:
+            return []
+        pairs = TimeSeriesSplit(count).split(x)
+    else:
+        raise ValueError("Expected a grouped or temporal protocol")
+    result = list(pairs)
+    if not all(_usable(config.task, targets, fit, val) for fit, val in result):
+        return []
+    return result
+
+
+def protocol_search_pairs(config: DatasetConfig, groups: tuple[str, ...], targets: tuple[int | float, ...],
+                          requested: int) -> list[tuple[np.ndarray, np.ndarray]]:
+    for count in range(requested, 1, -1):
+        pairs = protocol_folds(config, groups, targets, count)
+        if pairs:
+            return pairs
+    raise CsvValidationError("inner_split_infeasible", "Insufficient groups or history for nested tuning.")
+
+
+def validate_protocol_search(view: TrainingView, split: SplitManifest, requested: int) -> None:
+    """Check full refit and each outer fit before accepting a tuned experiment."""
+    protocol_search_pairs(view.config, view.groups, view.targets, requested)
+    positions = {row: index for index, row in enumerate(view.row_ids)}
+    for fold in split.folds:
+        indices = [positions[row] for row in fold.fit_row_ids]
+        groups = tuple(view.groups[i] for i in indices) if view.groups else ()
+        protocol_search_pairs(view.config, groups, tuple(view.targets[i] for i in indices), requested)
+
+
+def _usable(task: TaskType, labels: tuple[int | float, ...], fit: np.ndarray, val: np.ndarray) -> bool:
+    if min(len(fit), len(val)) < 2:
+        return False
+    if task == TaskType.REGRESSION:
+        return len({labels[i] for i in fit}) > 1
+    if {labels[i] for i in fit} != set(labels):
+        return False
+    return task == TaskType.MULTICLASS or len({labels[i] for i in val}) == 2
+
+
+def _protocol_partition(data: ConfiguredDataset, ids: tuple[int, ...], seed: int) -> InnerSplit:
+    """Keep whole groups or reserve a chronological suffix, never shuffle rows."""
+    size = math.ceil(len(ids) * HOLDOUT_FRACTION)
+    if data.config.group_column:
+        groups = [data.groups[i] for i in ids]
+        if len(set(groups)) < 2:
+            raise _infeasible("Group splitting requires more independent groups.")
+        splitter = GroupShuffleSplit(n_splits=1, test_size=HOLDOUT_FRACTION, random_state=seed)
+        fit, val = next(splitter.split(ids, groups=groups))
+    else:
+        cut = len(ids) - max(2, size)
+        fit, val = np.arange(cut), np.arange(cut, len(ids))
+    if not _usable(data.config.task, tuple(data.targets[i] for i in ids), fit, val):
+        raise _infeasible("Protocol partition lacks sufficient rows or training labels.")
+    return InnerSplit(tuple(ids[i] for i in fit), tuple(ids[i] for i in val), len(val) > size, seed)
+
+
+def _protocol_manifests(data: ConfiguredDataset, train: tuple[int, ...], count: int,
+                        seed: int) -> tuple[FoldManifest, ...] | None:
+    view = training_view(data, train)
+    pairs = protocol_folds(data.config, view.groups, view.targets, count)
+    folds = []
+    for index, (fit, val) in enumerate(pairs):
+        fit_ids = tuple(train[i] for i in fit)
+        try:
+            inner = _protocol_partition(data, fit_ids, _seed(seed, index))
+        except CsvValidationError:
+            return None
+        folds.append(FoldManifest(index, fit_ids, tuple(train[i] for i in val), inner))
+    return tuple(folds) or None
 
 
 def _manifest_digest(manifest: SplitManifest) -> str:
@@ -234,10 +328,17 @@ def create_split(data: ValidatedDataset, config: DatasetConfig, run: RunConfig =
         # Scope is content/target/task, independent of positive-label polarity.
         stable_mapping = {encoded: rank for rank, (_, encoded) in enumerate(sorted(configured.label_mapping))}
         labels = [stable_mapping[value] for value in configured.targets]
-    train_ids, holdout_ids = _holdout_indices(tuple(labels), task, seed)
+    if task == TaskType.MULTICLASS and len(configured.label_mapping) > run.limits.max_categories:
+        raise CsvValidationError("too_many_classes", "Class count exceeds the categorical resource limit.")
+    if config.split_protocol:
+        boundary = _protocol_partition(configured, tuple(range(len(labels))), seed)
+        train_ids, holdout_ids = boundary.fit_row_ids, boundary.validation_row_ids
+    else:
+        train_ids, holdout_ids = _holdout_indices(tuple(labels), task, seed)
     folds = None
     for count in range(PREFERRED_FOLDS, 1, -1):
-        folds = _feasible_folds(train_ids, labels, task, count, seed)
+        folds = (_protocol_manifests(configured, train_ids, count, seed) if config.split_protocol
+                 else _feasible_folds(train_ids, labels, task, count, seed))
         if folds is not None:
             break
     if folds is None:
@@ -253,7 +354,7 @@ def create_split(data: ValidatedDataset, config: DatasetConfig, run: RunConfig =
     manifest = SplitManifest(
         schema_version=MANIFEST_VERSION,
         split_seed=seed,
-        algorithm=_ALGORITHMS[task],
+        algorithm=config.split_protocol or _ALGORITHMS[task],
         dataset_sha256=configured.canonical_sha256,
         config_sha256=_config_digest(configured.config),
         row_count=len(configured.targets),
@@ -269,6 +370,8 @@ def create_split(data: ValidatedDataset, config: DatasetConfig, run: RunConfig =
         manifest_sha256="0" * 64,
         splitter_version=sklearn.__version__,
     )
+    if config.split_protocol and run.tuning:
+        validate_protocol_search(training_view(configured, train_ids), manifest, run.tuning.inner_folds)
     return replace(manifest, manifest_sha256=_manifest_digest(manifest))
 
 
