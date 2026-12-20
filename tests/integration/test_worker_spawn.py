@@ -1,13 +1,11 @@
 """Real spawned execution: one owned child, durable progress and singleton slot.
 
-The child runs the internal ``probe`` workload because staged-dataset CV
-execution arrives with the classical registry (Days 10-12). These tests still
-spawn a genuine Windows child process, so process identity, heartbeat, progress
-persistence and the single-slot claim are exercised for real. No holdout data,
-trained model or generated artifact is involved.
+Use a real forest to inspect nested thread limits and the lightweight probe
+for process identity, heartbeat, progress persistence and single-slot claims.
 """
 
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
+import multiprocessing
 import os
 import sqlite3
 import subprocess
@@ -17,16 +15,75 @@ from time import perf_counter, sleep
 import pytest
 
 from apps.api.database.repository import ConflictError, JobRepository, WorkerIdentity
-from apps.api.services.jobs import prepare_experiment
 from apps.api.workers.supervisor import WorkerSupervisor
 from ml.contracts import (
     DatasetConfig, FeatureColumn, FeatureSchema, FeatureType, ResourceLimits, RunConfig,
     TaskType,
 )
-from ml.data.csv_io import validate_csv
+
+
+def _check_forest_threads(tmp_path, threads):
+    from apps.api.workers.execute import apply_thread_environment
+    apply_thread_environment(threads)
+
+    import threading
+    from unittest.mock import patch
+
+    import psutil
+    from sklearn.tree import DecisionTreeClassifier
+    from threadpoolctl import threadpool_info, threadpool_limits
+
+    from ml.training.cv import evaluate_candidate
+    from tests.integration.test_baseline_cv import context_for
+
+    context = context_for(tmp_path)
+    run = RunConfig(family="random_forest", limits=ResourceLimits(compute_threads=threads))
+    process = psutil.Process()
+    seen = {"_fit": set(), "predict_proba": set()}
+    counts = {"_fit": 0, "predict_proba": 0}
+    lock = threading.Lock()
+
+    def observe(method):
+        original = getattr(DecisionTreeClassifier, method)
+
+        def instrumented(tree, *args, **kwargs):
+            # Inspect the first tree batch from inside the actual joblib threads.
+            with lock:
+                counts[method] += 1
+                workers = seen[method]
+                if (method == "predict_proba" or counts[method] <= 100) and threading.get_ident() not in workers:
+                    pools = threadpool_info()
+                    assert {p["user_api"] for p in pools} >= {"blas", "openmp"}
+                    assert all(p["num_threads"] == 1 for p in pools)
+                    assert not process.children(recursive=True)
+                    workers.add(threading.get_ident())
+            return original(tree, *args, **kwargs)
+
+        return instrumented
+
+    with threadpool_limits(limits=threads, user_api="blas"), \
+            patch.object(DecisionTreeClassifier, "_fit", observe("_fit")), \
+            patch.object(DecisionTreeClassifier, "predict_proba", observe("predict_proba")):
+        before = threadpool_info()
+        result = evaluate_candidate(context, run, importance_repeats=1)
+        assert result.eligible
+        assert threadpool_info() == before
+    assert len(seen["_fit"]) == threads
+    assert threading.get_ident() not in seen["_fit"]
+    assert counts["predict_proba"] > counts["_fit"]  # Includes permutation importance.
+    assert seen["predict_proba"] == {threading.get_ident()}
+
+
+@pytest.mark.parametrize("threads", [2, 4, 6])
+def test_spawned_forest_owns_only_parallel_layer(tmp_path, threads):
+    with ProcessPoolExecutor(max_workers=1, mp_context=multiprocessing.get_context("spawn")) as executor:
+        executor.submit(_check_forest_threads, tmp_path, threads).result(timeout=90)
 
 
 def _queued_job(repo: JobRepository, tmp_path, key: str = "job"):
+    from apps.api.services.jobs import prepare_experiment
+    from ml.data.csv_io import validate_csv
+
     path = tmp_path / f"{key}.csv"
     path.write_text("x,target\n" + "\n".join(f"{i},{i % 2}" for i in range(100)), encoding="utf-8")
     data = validate_csv(path, ResourceLimits())

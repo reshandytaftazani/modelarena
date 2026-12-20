@@ -17,7 +17,6 @@ import numpy as np
 from sklearn.base import BaseEstimator, TransformerMixin
 from sklearn.model_selection import KFold, RandomizedSearchCV, StratifiedKFold
 from sklearn.pipeline import Pipeline
-from threadpoolctl import threadpool_limits
 
 from ml.contracts import (
     TUNABLE_CLASSICAL_FAMILIES, CandidateResult, DiagnosticPoint, FoldResult,
@@ -33,7 +32,8 @@ from ml.evaluation.importance import (
 )
 from ml.evaluation.metrics import metric_direction, oof_diagnostics, score_predictions
 from ml.models.classical import (
-    classical_param_space, make_classical, model_families, validate_classical_params,
+    classical_param_space, make_classical, model_families, model_thread_limits, ordered_scoring,
+    validate_classical_params,
 )
 from ml.preprocessing.factory import FoldPreprocessor
 
@@ -311,7 +311,7 @@ def tune_classical_fold(
 
     pipeline = Pipeline([
         ("preprocess", _TrainingViewPreprocessor(fit, limits, cancelled=cancelled, deadline=deadline)),
-        ("model", make_classical(task, family, model_seed)),
+        ("model", make_classical(task, family, model_seed, compute_threads=limits.compute_threads)),
     ])
     prefixed_space = {f"model__{name}": list(values) for name, values in space.items()}
     scorer = _make_tuning_scorer(task, primary_metric, direction, cancelled, deadline)
@@ -320,7 +320,7 @@ def tune_classical_fold(
         estimator=pipeline,
         param_distributions=prefixed_space,
         n_iter=n_iter,
-        scoring=scorer,
+        scoring=ordered_scoring(family)(scorer),
         n_jobs=1,
         refit=False,
         cv=inner_splits,
@@ -331,7 +331,8 @@ def tune_classical_fold(
     y_fit = np.asarray(fit.targets)
 
     try:
-        search.fit(x_indices, y_fit)
+        with model_thread_limits(family, limits.compute_threads):
+            search.fit(x_indices, y_fit)
     except _TuningCancelled:
         raise SuiteCancelled() from None
     except _TuningTimeout:
@@ -497,10 +498,7 @@ def evaluate_candidate(context: TrainingContext, config: RunConfig, *,
     folds = []
     oof_points = []
     fold_importances: list[dict[str, tuple[float, ...]] | None] = []
-    is_hgb = config.family == "hist_gradient_boosting"
     is_mlp = config.family == "mlp"
-    blas_threads = 1 if is_hgb else config.limits.compute_threads
-    omp_threads = config.limits.compute_threads if is_hgb else 1
     if is_mlp:
         import torch
         from ml.training.mlp_loop import TrainingCancelled
@@ -512,8 +510,7 @@ def evaluate_candidate(context: TrainingContext, config: RunConfig, *,
         if cancelled():
             raise SuiteCancelled()
 
-    with threadpool_limits(limits=blas_threads, user_api="blas"), \
-            threadpool_limits(limits=omp_threads, user_api="openmp"):
+    with model_thread_limits(config.family, config.limits.compute_threads):
         for frozen in split.folds:
             if cancelled():
                 # Never translate cancellation into a failed fold or publish a partial candidate.
@@ -586,11 +583,8 @@ def evaluate_candidate(context: TrainingContext, config: RunConfig, *,
                             raise TimeoutError("Classical fold deadline exceeded")
                     preprocessor = FoldPreprocessor(config.limits)
                     encoded_fit = preprocessor.fit_transform(fit)
-                    model = (
-                        make_classical(task, config.family, config.model_seed, tuned_params)
-                        if tuned_params is not None
-                        else make_classical(task, config.family, config.model_seed)
-                    )
+                    model = make_classical(task, config.family, config.model_seed, tuned_params,
+                                           compute_threads=config.limits.compute_threads)
                     model.fit(encoded_fit, np.asarray(fit.targets))
                     fit_seconds = perf_counter() - stage_started
                     if fold_deadline is not None and fit_seconds >= config.limits.classical_fold_seconds:
@@ -612,6 +606,8 @@ def evaluate_candidate(context: TrainingContext, config: RunConfig, *,
                         def _predict_fold(x_encoded):
                             return model.predict(x_encoded), None
 
+                    # Validation and every permutation must reduce the same trees in order.
+                    _predict_fold = ordered_scoring(config.family)(_predict_fold)
                     prediction, score = _predict_fold(encoded_validation)
                 metrics = score_predictions(task, validation.targets, prediction, score)
                 fold_points = tuple(DiagnosticPoint(

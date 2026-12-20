@@ -88,7 +88,8 @@ def stage_attempt(home: Path, job, context, run, dataset: dict, payload: dict, t
                 "loss": "BCEWithLogitsLoss" if task == TaskType.BINARY_CLASSIFICATION else "MSELoss",
             }
         else:
-            model = make_classical(task, candidate["family"], candidate["model_seed"])
+            model = make_classical(task, candidate["family"], candidate["model_seed"],
+                                   compute_threads=run.limits.compute_threads)
             model_parameters = model.get_params(deep=False)
         summaries.append({
             "family": candidate["family"],

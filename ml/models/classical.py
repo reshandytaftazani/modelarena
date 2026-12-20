@@ -1,13 +1,16 @@
 """Closed, reproducible classical model registry; no user-supplied estimators."""
 
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
+from contextlib import contextmanager
 from typing import Any
 
+from joblib import parallel_config
 from sklearn.base import BaseEstimator
 from sklearn.dummy import DummyClassifier, DummyRegressor
 from sklearn.ensemble import (HistGradientBoostingClassifier, HistGradientBoostingRegressor,
                               RandomForestClassifier, RandomForestRegressor)
 from sklearn.linear_model import LogisticRegression, Ridge
+from threadpoolctl import threadpool_limits
 
 from ml.contracts import HyperparamValue, TaskType
 
@@ -93,11 +96,37 @@ def validate_classical_params(
     return validated
 
 
+@contextmanager
+def ordered_scoring(family: str) -> Iterator[None]:
+    """Accumulate forest votes in tree order for reproducible scores and ties."""
+    if family == "random_forest":
+        with parallel_config(backend="sequential"):
+            yield
+    else:
+        yield
+
+
+@contextmanager
+def model_thread_limits(family: str, compute_threads: int) -> Iterator[None]:
+    """Give one layer the compute budget, restoring the child's limits on exit."""
+    if family == "random_forest":
+        # Override even an enclosing process backend. Trees share the child.
+        with parallel_config(backend="threading"), threadpool_limits(limits=1):
+            yield
+    else:
+        hgb = family == "hist_gradient_boosting"
+        with threadpool_limits(limits={"blas": 1 if hgb else compute_threads,
+                                       "openmp": compute_threads if hgb else 1}):
+            yield
+
+
 def make_classical(
     task: TaskType,
     family: str,
     seed: int,
     params: Mapping[str, Any] | None = None,
+    *,
+    compute_threads: int = 1,
 ) -> BaseEstimator:
     if not isinstance(family, str) or family not in classical_families(task):
         raise ValueError("Unsupported task or classical family")
@@ -113,9 +142,11 @@ def make_classical(
         kwargs: dict[str, Any] = {"alpha": 1.0, **checked}
         return Ridge(solver="svd", **kwargs)
     if family == "random_forest":
+        if type(compute_threads) is not int or compute_threads not in (1, 2, 4, 6):
+            raise ValueError("Invalid forest compute_threads")
         cls = RandomForestClassifier if classification else RandomForestRegressor
         kwargs = {"n_estimators": 100, "max_depth": 16, "min_samples_leaf": 2, **checked}
-        return cls(n_jobs=1, random_state=seed, **kwargs)
+        return cls(n_jobs=compute_threads, random_state=seed, **kwargs)
     cls = HistGradientBoostingClassifier if classification else HistGradientBoostingRegressor
     kwargs = {"max_iter": 100, **checked}
     return cls(early_stopping=False, random_state=seed, **kwargs)

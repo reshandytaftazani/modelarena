@@ -311,3 +311,33 @@
   4. `uv run --locked --no-sync mypy` → **passed** (`Success: no issues found in 9 source files`).
   5. `git diff --check` → **passed** (exit `0`).
 - **Not run in this session:** Full backend `pytest` suite, frontend build (`npm --prefix apps/web run build`), and Playwright E2E (`npm --prefix apps/web run test:e2e`).
+
+<a id="p15"></a>
+## 2026-12-20 — P1.5, RandomForest lever A
+
+Owner-approved on `main` at `5cf0a40` plus local changes. Lever B skipped. Each job still has its own spawned execution child. Forests use the frozen `compute_threads` for parallel tree fitting. BLAS and OpenMP stay at one during forest work. Search, folds and preprocessing remain serial. Predictions sum trees in order to keep tuning, validation, permutation importance and final scoring reproducible. The CV manifest records the effective forest width. Benchmark evidence checks that width per fold separately from the exact prediction digest.
+
+### Serial verification on Windows CPU
+
+- RED produced 13 failed, 0 passed, 0 skipped. The first implementation produced 16 passed, 1 failed, 4 deselected (exact regression tuning standard deviation differed by about 7e-17). Ordered scoring produced 17 passed, 0 failed, 4 deselected. The separate RF importance check produced 1 passed, 1 failed, 12 deselected (last-bit drift). Extending ordered scoring to permutations produced 7 passed, 0 failed, 8 deselected. No existing tolerance or equality assertion was relaxed. The new spawn test checks parallel tree fitting and ordered prediction, including permutations.
+- Six requested files passed separately as a group (106 passed in 322.83 s) and again in the final full suite. Final counts were 16 classical models, 7 classical suite, 17 worker spawn, 18 reproducibility, 21 nested tuning and 27 model export. Spawned T=2/4/6 tests sampled native pools inside actual tree methods, observed T fit threads, no descendant processes and restored pool settings. Serial vs parallel RF CV met the absolute 1e-6 limit on both tasks.
+- `uv run --locked --no-sync pytest -v --tb=short` produced **831 passed, 0 failed, 0 skipped** in 825.19 s. Includes 88 fast-path file cases (32 CSV, 25 MLP, 12 preprocessing, 19 API), 14 importance/leakage, 61 finalization and both local end-to-end flows. Two deprecation warnings came from Starlette/httpx and MLflow/SQLAlchemy.
+- Frontend production build passed (Vite 8.08 s, charts chunk size warning). Playwright produced **49 passed, 0 failed, 0 skipped** in 3.1 min. Ruff, project mypy (9 files), `uv lock --check` and `git diff --check` passed.
+- OUT-OF-SCOPE — Windows Playwright teardown logged `sqlite3.OperationalError: no such table: worker_lease` after the real monitoring cases on both the full run and the focused rerun (3 passed, 0 failed, 0 skipped in 55.0 s). The existing `monitor.spec.ts` calls an unimported `execSync` in a catch-all block and clears the worker handle before temporary storage cleanup. No frontend changes made.
+
+### Fresh training-only comparison
+
+Used local frozen demo data, five families, five folds, split/model seeds 42, T=4, unchanged dependency lock, Bank `duration` excluded. The local measurement driver ran the demo through CV publication and checksum verification, stopping before finalization. Baseline used a source copy from before the code edits. All baseline jobs ran before the revised jobs, one at a time. Each row shows three valid repetitions, with startup and MLflow included in CV wall time. RF total includes importance. Times in seconds.
+
+| Dataset | RF jobs | CV runs | CV median (IQR) | RF total median | RF fit median | RF score median | RF CV mean |
+|---|---:|---|---:|---:|---:|---:|---:|
+| California Housing | 1 | 107.320, 103.686, 100.366 | 103.686 (3.477) | 35.741 | 25.476 | 0.377 | RMSE 0.510772995 |
+| California Housing | 4 | 87.573, 84.548, 87.069 | 87.069 (1.513) | 18.526 | 8.574 | 0.383 | RMSE 0.510772995 |
+| Bank Marketing | 1 | 130.950, 127.248, 133.677 | 130.950 (3.215) | 42.051 | 15.814 | 0.941 | AP 0.444106785 |
+| Bank Marketing | 4 | 116.457, 116.438, 115.086 | 116.438 (0.686) | 33.571 | 7.463 | 0.847 | AP 0.444106785 |
+
+Median CV time fell 16.03% on Housing and 11.08% on Bank. RF fit speedups were 2.97x and 2.12x. All recorded splits, RF fold metrics, persisted RF diagnostics including permutation importance, candidate metric summaries and MLP epoch counts matched exactly. Standalone training-only RF refit times (one observation per version) were 6.901 → 2.288 s on Housing and 3.602 → 1.807 s on Bank. Hashes of ordered tree features, thresholds, child indices and values matched for each dataset.
+
+- Across valid trials, maximum sampled CV child RSS was 489.41 MiB, minimum available RAM 7.68 GiB, maximum system CPU p95 69.0%. At two combined loopback probes/s, maximum health and job-status p95 were 12.38 and 21.44 ms, slowest request 318.69 ms, zero failures or missed slots. One additional Bank baseline (120.465 s, slowest request 542.10 ms) missed a probe slot and was retained locally but excluded and repeated. A separate 40,000 × 199 synthetic binary RF fit/predict at T=4 peaked at 527.21 MiB process working set. The 4 GiB child RSS soft cap and T=4 remain provisional.
+- Separately ran `scripts.demo` once per dataset in isolated demo homes, with one final evaluation and verified offline ZIP each. Housing completed in **103.985 s**, HGB CV RMSE 0.470147230, holdout RMSE 0.462002108. Bank completed in **138.724 s**, RF CV AP 0.444106785, holdout AP 0.453682989 and ROC-AUC 0.804128784. Earlier full-demo observations were 110.182 s and 146.701 s respectively. The controlled comparison above uses fresh CV times only.
+- Raw console logs, isolated benchmark outputs and measurements remain local under ignored `artifacts/p15/`. No runtime data or models added to Git.

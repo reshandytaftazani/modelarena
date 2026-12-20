@@ -12,6 +12,7 @@ import os
 from pathlib import Path
 
 import numpy as np
+from sklearn.ensemble import RandomForestClassifier, RandomForestRegressor
 
 from apps.api.database.repository import JobRepository
 from apps.api.services.partitions import _folder
@@ -21,6 +22,7 @@ from ml.data.csv_io import ValidatedDataset
 from ml.data.splits import parse_manifest
 from ml.data.validation import configure_dataset
 from ml.evaluation.metrics import _sample_indices, score_predictions
+from ml.models.classical import model_thread_limits, ordered_scoring
 from ml.tracking.manifest import canonical_bytes, digest_bytes
 
 
@@ -85,6 +87,14 @@ def read_holdout(repository: JobRepository, capability: HoldoutCapability) -> Ho
 
 def score_holdout(model, view: HoldoutView, task: TaskType) -> tuple[MetricBundle, list[list[float]] | None]:
     """Score the frozen model once on holdout records, using fixed probability threshold for classification."""
+    # The refit scope has already exited when the capability is granted.
+    if isinstance(model.model, (RandomForestClassifier, RandomForestRegressor)):
+        with model_thread_limits("random_forest", model.model.n_jobs), ordered_scoring("random_forest"):
+            return _score_holdout(model, view, task)
+    return _score_holdout(model, view, task)
+
+
+def _score_holdout(model, view: HoldoutView, task: TaskType) -> tuple[MetricBundle, list[list[float]] | None]:
     training_view = TrainingView(view.config, view.row_ids, view.rows, view.targets, view.label_mapping)
     dtype = np.float32 if model.plan.epoch_budget else np.float64
     encoded = model.preprocessor.transform(training_view, dtype=dtype)

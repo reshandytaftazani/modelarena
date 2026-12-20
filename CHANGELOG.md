@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed
+- Random forests now build trees in parallel within the existing job process, using the frozen compute thread limit. BLAS and OpenMP stay at one thread during forest work. Predictions retain a fixed tree order for reproducible scores.
 - **Performance optimizations (CPU/I/O/IPC/UI):**
   - Accelerated CSV parsing (`ml/data/csv_io.py`, `5.8x`), dataset validation/configuration (`ml/data/validation.py`), single-pass `FoldPreprocessor` fit/transform DataFrame reuse (`ml/preprocessing/factory.py`), and frozen-split `workflow.create_experiment` (`62x`) / `load_experiment` (`3.3x`).
   - Batched MLflow metric/param writes with `client.log_batch` + SQLite WAL mode (`ml/tracking/mlflow_store.py`, `~15x–19x` faster warm tracking) and silenced noisy agent-hint banners.

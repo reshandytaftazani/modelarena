@@ -78,7 +78,7 @@ def test_audit_rejects_tampered_one_fold_prediction_evidence(tmp_path):
         candidate = evaluate_candidate(context, RunConfig(family=name), on_prediction_evidence=evidence.capture)
         families[name] = _format_candidate_results(candidate, [], 1.0, evidence)
     trial = {
-        "status": "completed", "complete": True, "workload": "BC-classical",
+        "status": "completed", "complete": True, "workload": "BC-classical", "threads": 4,
         "dataset_hashes": {"raw_sha256": "a" * 64, "canonical_sha256": "b" * 64, "row_count": 100, "byte_count": 1000},
         "dataset_config_sha256": "c" * 64, "split_hashes": {"manifest_sha256": "d" * 64, "split_seed": 42, "model_seed": 42, "train_rows": 80, "holdout_rows": 20},
         "fold_hashes": [{"fold_index": f.fold_index, "fit_row_ids_sha256": _index_hash(f.fit_row_ids),
@@ -87,6 +87,14 @@ def test_audit_rejects_tampered_one_fold_prediction_evidence(tmp_path):
         "family_results": families,
     }
     assert audit_work_equivalence([trial, deepcopy(trial)])["passed"]
+    other = deepcopy(trial)
+    other["threads"] = 2
+    assert not audit_work_equivalence([trial, other])["passed"]
+    evidence = PredictionEvidence()
+    run = RunConfig(family="random_forest", limits=ResourceLimits(compute_threads=2))
+    candidate = evaluate_candidate(context, run, on_prediction_evidence=evidence.capture)
+    other["family_results"]["random_forest"] = _format_candidate_results(candidate, [], 1.0, evidence)
+    assert audit_work_equivalence([trial, other])["passed"]
     changed = deepcopy(trial)
     changed["family_results"]["dummy"]["prediction_folds"][4]["predictions_digest"] = "changed"
     assert not audit_work_equivalence([trial, changed])["passed"]

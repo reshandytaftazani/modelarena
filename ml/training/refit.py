@@ -25,7 +25,7 @@ from ml.contracts import (TUNABLE_CLASSICAL_FAMILIES, CandidateResult, EpochLoss
                           FoldTuningResult, FrozenSelection, MetricBundle, MetricSummary,
                           MetricValue, ResourceLimits, RunConfig, TaskType, TrainingContext,
                           TuningConfig, TuningTrial, run_config_dict)
-from ml.models.classical import make_classical, model_families, validate_classical_params
+from ml.models.classical import make_classical, model_families, model_thread_limits, validate_classical_params
 from ml.preprocessing.factory import FoldPreprocessor
 from ml.tracking.manifest import canonical_bytes, digest_bytes, execution_provenance, file_digest
 from ml.training.cv import compare_candidates, tune_classical_fold
@@ -294,12 +294,9 @@ def refit_selected(context: TrainingContext, plan: RefitPlan, candidate: Candida
     check_cancelled()
     started = perf_counter()
     preprocessor = FoldPreprocessor(run.limits)
-    is_hgb = candidate.family == "hist_gradient_boosting"
-    blas_threads = 1 if is_hgb else run.limits.compute_threads
-    omp_threads = run.limits.compute_threads if is_hgb else 1
-    with threadpool_limits(limits=blas_threads, user_api="blas"), \
-            threadpool_limits(limits=omp_threads, user_api="openmp"):
+    with model_thread_limits(candidate.family, run.limits.compute_threads):
         if plan.epoch_budget is None:
+            tuned_params = None
             if run.tuning is not None and candidate.family in TUNABLE_CLASSICAL_FAMILIES:
                 from ml.training.classical_suite import SuiteCancelled
 
@@ -318,13 +315,10 @@ def refit_selected(context: TrainingContext, plan: RefitPlan, candidate: Candida
                     from ml.training.mlp_loop import TrainingCancelled
                     raise TrainingCancelled("Refit cancelled") from None
                 check_cancelled()
-                encoded = preprocessor.fit_transform(context.training, dtype=np.float64)
-                check_cancelled()
-                model = make_classical(candidate.task, candidate.family, candidate.model_seed, tuned_params)
-            else:
-                encoded = preprocessor.fit_transform(context.training, dtype=np.float64)
-                check_cancelled()
-                model = make_classical(candidate.task, candidate.family, candidate.model_seed)
+            encoded = preprocessor.fit_transform(context.training, dtype=np.float64)
+            check_cancelled()
+            model = make_classical(candidate.task, candidate.family, candidate.model_seed, tuned_params,
+                                   compute_threads=run.limits.compute_threads)
             model.fit(encoded, np.asarray(context.training.targets))
             history = ()
         else:

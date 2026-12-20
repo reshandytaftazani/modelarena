@@ -31,6 +31,8 @@ def test_real_local_tracking_and_durable_diagnostics(tmp_path):
     assert results["manifest"]["code"]["revision"]
     assert results["manifest"]["artifact_sha256"]["results.json"]
     assert results["manifest"]["observed_threadpools"]
+    forest = next(c for c in results["manifest"]["candidates"] if c["family"] == "random_forest")
+    assert forest["model_parameters"]["n_jobs"] == run.limits.compute_threads
     client = MlflowClient(tracking_uri="sqlite:///" + (tmp_path / "mlflow.sqlite3").as_posix())
     experiments = client.search_experiments()
     runs = client.search_runs([e.experiment_id for e in experiments])

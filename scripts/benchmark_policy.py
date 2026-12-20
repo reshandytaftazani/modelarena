@@ -286,6 +286,12 @@ def audit_work_equivalence(trials: Sequence[dict[str, Any]]) -> dict[str, Any]:
                 task = TaskType.BINARY_CLASSIFICATION if w == "BC-classical" else TaskType.REGRESSION
                 try:
                     expected_params = make_classical(task, fam_name, 42).get_params(deep=True)
+                    if fam_name == "random_forest":
+                        expected_params.pop("n_jobs")
+                        threads = trial.get("threads")
+                        if (type(threads) is not int or threads not in (2, 4, 6)
+                                or t_fam_data.get("forest_n_jobs") != [threads] * 5):
+                            base_w_discrepancies.append(f"Workload {w} trial {t_idx} invalid forest thread budget")
                 except (TypeError, ValueError):
                     expected_params = None
                 if t_fam_data.get("hyperparameters") != expected_params:

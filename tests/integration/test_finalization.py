@@ -115,6 +115,33 @@ def test_classification_scoring_keeps_confusion_matrix_without_residuals(tmp_pat
     assert pairs is None
 
 
+@pytest.mark.parametrize("task", list(TaskType))
+def test_final_forest_prediction_limits_native_pools(tmp_path, monkeypatch, task):
+    from threadpoolctl import threadpool_info, threadpool_limits
+    from ml.evaluation.finalize import HoldoutView, score_holdout
+    from ml.training.refit import freeze_refit, refit_selected
+    from tests.integration.test_refit import evidence
+
+    context, candidate, selection = evidence(tmp_path, task, "random_forest")
+    live = refit_selected(context, freeze_refit(context, selection, candidate), candidate)
+    train = context.training
+    probe = HoldoutView(train.config, train.row_ids, train.rows, train.targets, train.label_mapping)
+    method = "predict_proba" if task == TaskType.BINARY_CLASSIFICATION else "predict"
+    predict = getattr(live.model, method)
+    observed = []
+
+    def inspect(encoded):
+        observed.extend(threadpool_info())
+        return predict(encoded)
+
+    monkeypatch.setattr(live.model, method, inspect)
+    with threadpool_limits(limits=2, user_api="blas"):
+        before = threadpool_info()
+        score_holdout(live, probe, task)
+        assert threadpool_info() == before
+    assert observed and all(pool["num_threads"] == 1 for pool in observed)
+
+
 @pytest.mark.parametrize("publication", [None, {}])
 def test_generic_completion_cannot_publish_a_finalization_without_a_bundle(reservation, publication):
     repo, _, _, selection, job, _ = reservation

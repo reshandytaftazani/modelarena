@@ -74,8 +74,8 @@ def test_failed_family_is_visible_and_ineligible_without_losing_other_families(t
     from ml.training import cv
     _, prepared, run, _ = prepared_fixture(tmp_path, TaskType.REGRESSION)
     original = cv.make_classical
-    def fail_fit(task, family, seed):
-        model = original(task, family, seed)
+    def fail_fit(task, family, seed, *args, **kwargs):
+        model = original(task, family, seed, *args, **kwargs)
         if family == "ridge":
             model.fit = lambda *args: (_ for _ in ()).throw(ValueError("private data"))
         return model

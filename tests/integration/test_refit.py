@@ -179,8 +179,8 @@ def test_classical_estimator_receives_all_training_data(tmp_path, monkeypatch, t
     original = refit.make_classical
     fitted = []
 
-    def inspect(*args):
-        estimator = original(*args)
+    def inspect(*args, **kwargs):
+        estimator = original(*args, **kwargs)
         fit = estimator.fit
 
         def spy(x, y):

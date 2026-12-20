@@ -30,6 +30,22 @@ def test_task_registry_and_architecture_defaults(task, expected):
 
 
 @pytest.mark.parametrize("task", list(TaskType))
+@pytest.mark.parametrize("threads", [2, 4, 6])
+def test_only_forest_uses_the_frozen_compute_budget(task, threads):
+    for family in classical_families(task):
+        default = make_classical(task, family, 42).get_params()
+        model = make_classical(task, family, 42, compute_threads=threads)
+        expected = {**default, "n_jobs": threads} if family == "random_forest" else default
+        assert model.get_params() == expected
+
+
+@pytest.mark.parametrize("threads", [-1, 0, True, 3, 4.0])
+def test_forest_rejects_unbounded_or_invalid_threads(threads):
+    with pytest.raises(ValueError):
+        make_classical(TaskType.REGRESSION, "random_forest", 42, compute_threads=threads)
+
+
+@pytest.mark.parametrize("task", list(TaskType))
 def test_models_produce_finite_predictions_and_binary_positive_scores(task):
     x = np.arange(80, dtype=float).reshape(40, 2)
     y = np.arange(40) % 2 if task == TaskType.BINARY_CLASSIFICATION else np.arange(40, dtype=float)

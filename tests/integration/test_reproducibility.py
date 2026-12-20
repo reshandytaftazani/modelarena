@@ -271,6 +271,34 @@ def _compare_candidate_results(
 # D20a Test Cases
 # -----------------------------------------------------------------------------
 
+@pytest.mark.parametrize("task", list(TaskType))
+def test_parallel_forest_matches_serial_cv(tmp_path, monkeypatch, task):
+    from ml.training import cv
+
+    context = make_reproducibility_fixture(tmp_path, task, row_count=200, split_seed=42)
+    run = RunConfig(family="random_forest")
+    factory = cv.make_classical
+
+    def serial(*args, **kwargs):
+        kwargs.pop("compute_threads", None)
+        return factory(*args, **kwargs)
+
+    observed = []
+
+    def capture(index, points, params):
+        observed.append(params["n_jobs"])
+        assert tuple(p.row_id for p in points) == context.split.folds[index].validation_row_ids
+
+    with monkeypatch.context() as patch:
+        patch.setattr(cv, "make_classical", serial)
+        baseline = evaluate_candidate(context, run, on_prediction_evidence=capture)
+    for _ in range(2):
+        candidate = evaluate_candidate(context, run, on_prediction_evidence=capture)
+        assert _compare_candidate_results(baseline, candidate, context)["max_abs_deviation"] <= 1e-6
+        assert candidate.diagnostics.permutation_importance == baseline.diagnostics.permutation_importance
+    assert observed == [1] * 5 + [run.limits.compute_threads] * 10
+
+
 @pytest.mark.parametrize("family", ["dummy", "logistic", "random_forest", "hist_gradient_boosting", "mlp"])
 def test_repeated_cv_binary_classification(tmp_path, family):
     """Repeat complete 5-fold CV for every binary classification family under locked seeds and threads."""

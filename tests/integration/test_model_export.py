@@ -33,6 +33,8 @@ def test_round_trip_predictions(tmp_path, task, family):
 
     context, candidate, selection = evidence(tmp_path, task, family)
     live = refit_selected(context, freeze_refit(context, selection, candidate), candidate)
+    if family == "random_forest":
+        assert live.model.n_jobs == selection.resource_limits.compute_threads
     view = context.training
     probe = replace(view, rows=((None, "unknown"), (17.5, None), *view.rows[2:]))
     binary = task == TaskType.BINARY_CLASSIFICATION

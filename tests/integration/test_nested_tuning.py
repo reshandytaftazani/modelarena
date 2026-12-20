@@ -148,11 +148,11 @@ def test_tuning_config_and_closed_param_grids_enforce_hard_caps():
             sample = {k: v[0] for k, v in space.items()}
             validated = validate_classical_params(task, family, sample)
             assert validated == sample
-            model = make_classical(task, family, 42, validated)
+            model = make_classical(task, family, 42, validated, compute_threads=4)
             if family == "random_forest":
                 assert max(space["n_estimators"]) <= 100
                 assert max(space["max_depth"]) <= 16
-                assert model.n_jobs == 1
+                assert model.n_jobs == 4
             if family == "hist_gradient_boosting":
                 assert max(space["max_iter"]) <= 100
                 assert model.early_stopping is False
@@ -307,6 +307,30 @@ def test_nested_tuning_is_strictly_inner_fold_leakage_free_and_deterministic(
 
     # JSON serialization without NaN/Inf.
     json.dumps(asdict(first), allow_nan=False)
+
+
+def test_forest_search_and_refit_share_one_thread_budget(tmp_path, monkeypatch):
+    from sklearn.model_selection import RandomizedSearchCV
+    from threadpoolctl import threadpool_info
+    from tests.integration.test_refit import make_selection
+
+    context, _, _ = _make_poisoned_context(tmp_path, TaskType.BINARY_CLASSIFICATION)
+    run = RunConfig(family="random_forest", limits=ResourceLimits(compute_threads=2),
+                    tuning=TuningConfig(max_configs=1, inner_folds=2))
+    calls = []
+    original = RandomizedSearchCV.fit
+
+    def inspect(search, *args, **kwargs):
+        calls.append((search.n_jobs, search.estimator.named_steps["model"].n_jobs))
+        assert all(pool["num_threads"] == 1 for pool in threadpool_info())
+        return original(search, *args, **kwargs)
+
+    monkeypatch.setattr(RandomizedSearchCV, "fit", inspect)
+    candidate = evaluate_candidate(context, run)
+    plan = freeze_refit(context, make_selection(context, candidate), candidate)
+    live = refit_selected(context, plan, candidate)
+    assert live.model.n_jobs == 2
+    assert calls == [(1, 2)] * (context.split.fold_count + 1)
 
 
 def test_family_budget_spans_outer_folds_and_final_refit(tmp_path, monkeypatch):

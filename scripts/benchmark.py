@@ -431,8 +431,13 @@ class PredictionEvidence:
 
     def __init__(self) -> None:
         self.folds: list[dict[str, Any]] = []
+        self.forest_jobs: list[int] = []
 
     def capture(self, index: int, points: tuple, parameters: dict[str, Any]) -> None:
+        if "n_estimators" in parameters and "n_jobs" in parameters:
+            # Execution width varies across T. Audit it separately from the model grid.
+            parameters = parameters.copy()
+            self.forest_jobs.append(parameters.pop("n_jobs"))
         payload = json.dumps([asdict(point) for point in points], sort_keys=True,
                              separators=(",", ":"), allow_nan=False).encode("utf-8")
         self.folds.append({"fold_index": index, "prediction_count": len(points),
@@ -467,6 +472,7 @@ def _format_candidate_results(cand, eff_pools: list[dict[str, Any]], fam_wall: f
         "fold_results": fold_results,
         "predictions_digest": evidence.digest() if evidence.folds else None,
         "prediction_folds": evidence.folds,
+        **({"forest_n_jobs": evidence.forest_jobs} if evidence.forest_jobs else {}),
         "hyperparameters": evidence.folds[0]["hyperparameters"] if evidence.folds else None,
         "effective_threadpools": eff_pools,
         "complete": cand.complete,
