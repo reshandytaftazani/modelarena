@@ -1,57 +1,56 @@
-# Model cards — local tabular baselines
+# Model Cards — ModelArena Local Tabular Families
 
-## Intended use and limitations
+ModelArena evaluates five standardized model families per task on shared frozen folds under bounded CPU resources (`T=4` threads provisional, `4 GiB` child RSS soft cap).
 
-ModelArena compares CPU-only binary classification and regression models on
-tabular data for education and experimentation. It is not validated for medical,
-financial, legal, safety-critical or other consequential decisions. Evaluation
-is meaningful only when rows are approximately independent and representative
-of future use. Random splits do not protect against repeated people, households,
-groups, temporal dependence, distribution shift, or features known only after
-the prediction. Duplicate warnings and acknowledgement do not prove independence.
+---
 
-For classification, the user explicitly chooses the positive class. Imbalance
-can make accuracy misleading: inspect precision, recall, F1, average precision,
-ROC-AUC, and the confusion matrix, noting undefined metrics. The fixed 0.5
-threshold is not optimized on the holdout. For regression, inspect MAE, RMSE,
-R² and residuals, including units and outliers. CV results used to select among
-models can be optimistic; the locked holdout is reserved for final evaluation.
+## Intended Use & Limitations
 
-## Classical families
+- **Intended use:** Local, CPU-only tabular experimentation, fair baseline comparison, and machine-learning education across **binary classification**, **multiclass classification**, and **regression**.
+- **Not validated for:** High-stakes medical, financial, legal, or safety-critical production decisions without independent domain validation, calibration review, and external governance.
+- **Data-assumption warnings:**
+  - IID splits (`stratified_kfold` / `kfold`) assume approximately independent observations. Duplicate warnings and acknowledgement do not prove independence.
+  - When observations share repeated entities or follow time order, explicitly select `group_kfold` (with `group_column`) or `time_series_split` (with `time_column`). Neither protocol silently falls back to random splitting.
+  - Post-outcome features (such as `duration` in Bank Marketing pre-call prediction) must be excluded based on prediction-time domain knowledge.
+- **Metric guidance:**
+  - **Binary classification:** Choose `f1` or `average_precision` (preferred under strong class imbalance). Fixed `0.5` decision threshold is never tuned on holdout. Inspect precision, recall, F1, average precision, ROC-AUC, and confusion matrix alongside explicit null reasons.
+  - **Multiclass classification:** Choose `macro_f1` (default) or `log_loss`. Classes are sorted deterministically (`0..K-1`); argmax predicts labels from `K` class probabilities.
+  - **Regression:** Choose `rmse` (default) or `mae`. Inspect MAE, RMSE, R², units, outliers, and bounded residual samples (up to 2,000 points).
 
-Dummy (prior/mean) is a reference, not an assumed useful predictor. Logistic
-regression or Ridge provides a linear baseline; random forests and histogram
-gradient boosting represent nonlinear alternatives. Each fold learns its own
-imputation, scaling and category vocabulary. Final refit constructs a new
-preprocessor and model and fits the entire training partition, not holdout rows.
+---
 
-## CPU MLP
+## Model Families Summary
 
-The default network has two hidden layers (64 and 32 ReLU units), Adam at
-0.001 and batch size 32. Classification uses logits/BCE and regression uses
-MSE. During CV, each outer training fold has a separate inner early-stopping
-split; preprocessing is fitted on inner-fit rows only. Final refit has no
-validation split: it uses fresh weights and preprocessing on all training rows
-for `ceil(median(best epochs))` across **all complete successful** frozen CV
-folds, bounded to 1–100. Final training loss is separate from the per-fold
-inner-validation curves; no final validation curve is implied.
+| Family | Binary / Multiclass | Regression | Key Defaults & Behavior |
+|---|---|---|---|
+| `dummy` | `DummyClassifier(strategy="prior")` | `DummyRegressor(strategy="mean")` | Mandatory floor baseline; leaderboard reports every candidate's delta against `dummy`. |
+| `logistic` / `ridge` | `LogisticRegression(max_iter=1000)` | `Ridge(alpha=1.0, solver="svd")` | Linear baseline on fold-local imputed, scaled, one-hot encoded features. |
+| `random_forest` | `RandomForestClassifier` | `RandomForestRegressor` | `100` trees, `max_depth=16`, `min_samples_leaf=2`; builds trees in parallel using `n_jobs=compute_threads` while holding BLAS & OpenMP at `1`, scoring in fixed tree order for reproducibility. |
+| `hist_gradient_boosting` | `HistGradientBoostingClassifier` | `HistGradientBoostingRegressor` | `max_iter=100`, `early_stopping=False`; uses OpenMP `T=compute_threads` with BLAS pinned to `1`. |
+| `mlp` | PyTorch CPU MLP (`BCEWithLogitsLoss` / `CrossEntropyLoss`) | PyTorch CPU MLP (`MSELoss`) | `64 → 32 → output` ReLU network, Adam `lr=1e-3`, batch size `32`, max `100` epochs, patience `10` on strict inner-fold early stopping. |
 
-Dense one-hot encoding, category cardinality, and network training consume CPU
-time and memory. Existing input, matrix, epoch and worker limits can reject a
-run; fitting a fixture does not establish performance on a laptop workload.
-Runs are seed-controlled but numerical identity across library versions,
-operating systems or CPUs is not guaranteed.
+---
 
-## Artifacts and provenance
+## Fold-Local Preprocessing, Nested Tuning & Importance
 
-Final refit creates private, locally generated model/preprocessor files with
-hashes, selection and split identities, CV-evidence digest, epoch policy,
-training loss and software provenance. Verification accepts only a handle issued
-within the writing process and checks the bytes; it does not deserialize
-untrusted external artifacts. The live in-process refitted model is scored once
-by the final evaluator against the locked holdout partition, and an offline
-HTML/JSON/SVG ZIP report is generated without bundling serialized weights.
-Checksums do not make unknown pickle safe or guarantee portability. There is no
-external model import, model download/export, or standalone inference feature in
-MVP (deferred to post-G4 P1). Local owner or same-process hostile code is
-outside the provenance boundary.
+- **Fold-local preprocessing (`FoldPreprocessor`):** Every fold learns its own numeric median imputation + `StandardScaler` and categorical missing sentinel + one-hot encoding (`<= 100` categories/column, `<= 2,048` encoded features, `512 MiB` dense guard).
+- **Opt-in nested hyperparameter tuning (`P1.1`):** When enabled in `RunConfig`, classical families run bounded `RandomizedSearchCV` (`1 <= max_configs <= 12`, `2 <= inner_folds <= 5`) over closed typed parameter grids strictly inside each outer training fold (using the same split protocol: IID, grouped, or temporal). Default runs keep fixed baselines for speed and parity.
+- **Validation-only permutation importance (`P1.2`):** Computed exclusively on outer-validation folds using each fold's fitted model (within-group shuffling for `group_kfold`, historical-only perturbation for `time_series_split`). Holdout rows are never read.
+- **Observed-metric explanations (`P2.1`):** Pure stdlib rule-based commentary summarizes CV ranking, Dummy deltas, fold variance, warnings, and holdout status strictly from persisted aggregate summaries (optional opt-in local-only Ollama narrative requires daemon `cloud.disabled === true`).
+
+---
+
+## CPU MLP Training & Refit Policy
+
+- **During CV:** Each outer training fold creates a dedicated inner early-stopping split (`ceil(20%)` with protocol-matched splitting: stratified/random, group-disjoint, or tail-temporal). Preprocessing fits on inner-fit rows only; best weights are selected on inner-validation loss and scored on the outer validation fold.
+- **During Final Refit:** No validation split is carved from the full training partition. Fresh weights and a fresh preprocessor fit on all training rows for `ceil(median(best_epoch))` across **all complete successful** frozen CV folds (clamped to `1..100`).
+- **Limits:** Dense one-hot width, high cardinality, and neural epochs consume CPU time and memory. Runs are seed-controlled (`split_seed` separated from `model_seed`), but cross-CPU/cross-library bitwise identity is not guaranteed.
+
+---
+
+## Artifacts, Portable Export & Provenance
+
+- **Internal tracking:** Local MLflow SQLite + artifact directories store run parameters, per-fold metrics, loss curves, and SHA-256 manifests.
+- **One-time holdout & offline reports:** Final refit evaluates the locked holdout once under a durable SQLite gate (`finalizations` + `finalization_audit`) and produces a standalone HTML/JSON/SVG ZIP report with zero external links, zero `<script>` tags, and no pickled objects.
+- **Authenticated JSON model export/import (`P1.3`):** Finalized models can be downloaded via `GET /api/v1/experiments/{experiment_id}/model` with an `X-ModelArena-SHA256` digest and loaded locally via `ml.training.model_export.import_model(package_bytes, expected_sha256)`. Packages encode frozen `FeatureSchema`, `FoldPreprocessor` parameters/vocabularies, and fixed numeric weights/trees in canonical JSON — never `pickle` or `joblib`.
+- **Security boundary:** Checksums verify integrity against an authenticated download; protecting against hostile code already running as the same local OS user is outside the threat model (see [SECURITY.md](../SECURITY.md)).

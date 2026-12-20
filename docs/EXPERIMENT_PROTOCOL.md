@@ -1,6 +1,6 @@
 # Experiment protocol
 
-> **Release status (2026-12-19 — Gate G4 PASS):** All MVP protocol boundaries below — including durable SQLite/MLflow tracking, candidate publication, one-time holdout finalization, offline ZIP reports, named demos (`D26`), 27-trial Light G3 CPU benchmark (`L-G3`), and full regression (`D27–D28`) — are implemented and verified. Historical milestone sections below retain their original Day-level scope notes; see [VALIDATION.md](VALIDATION.md) for complete G4 evidence.
+> **Release status (`v1.0.0`, 2026-12-20):** All protocol boundaries in this document — IID, `group_kfold`, and `time_series_split` splits, binary/multiclass/regression tasks, fold-local preprocessing, opt-in nested tuning (`<= 12` configs), validation-only permutation importance, parallel RandomForest tree fitting (`n_jobs=compute_threads`), durable SQLite v9 + MLflow tracking, one-time holdout finalization, authenticated JSON model export/import, offline ZIP reports, observed-metric explanations, and verified named demos (`breast-cancer`, `california-housing`, `bank-marketing`) — are implemented and verified. See [VALIDATION.md](VALIDATION.md) for raw measured evidence.
 
 ## Configure before splitting
 
@@ -65,13 +65,13 @@ The manifest stores schema version, dataset/configuration SHA-256 identities, ro
 
 Persisted indices are authoritative on reload; do not regenerate them with a different package version. Byte-identical recreation is tested within the current locked environment. Cross-version recreation is not promised, and no numeric model-score reproducibility claim is made before model evaluation exists.
 
-## Subsequent experiment boundaries
+## Evaluation scope & holdout lock boundaries
 
-Split storage does not yet implement the durable dataset-content/target/task evaluation-scope lock. Later repository and finalization work must look up and reuse the original split for that scope. Feature subsets, positive-label changes, primary metric changes and model seeds must not create a new holdout opportunity. `create_split` is a trusted creation function, not a client endpoint for repeated reseeding. Never overwrite a frozen split or present changed data as the same identity.
+Evaluation scopes are keyed by `(canonical_sha256, target, task)` in SQLite (`evaluation_scopes`). Re-configuring feature subsets, positive-label polarity, primary metrics, or model seeds reuses the original frozen holdout split for that scope rather than creating a second holdout opportunity. `create_split` is a trusted internal creation function; frozen splits are never overwritten.
 
-Preprocessing must fit inside each appropriate fitting partition, with explicit all-missing-column and allocation policies. MLP preprocessing and gradient updates use inner fitting rows only; early stopping uses inner validation, and scoring uses outer validation. Classical candidates use the same outer validation folds. Training-only profile statistics must never fit preprocessing.
+Preprocessing fits strictly inside each appropriate fitting partition, with explicit all-missing-column and allocation policies. MLP preprocessing and gradient updates use inner fitting rows only; early stopping uses inner validation, and scoring uses outer validation. Classical candidates use the same outer validation folds. Training-only profile statistics never fit preprocessing.
 
-Before experiments, freeze the task's primary CV metric and binary positive label. Rank by training-portion CV only. Later finalization freezes the selected model, refits on the full training partition, and evaluates once on the locked holdout with a durable audit trail. No holdout evaluation, model fitting or release milestone is claimed by Day 4.
+Before training, freeze the task's primary CV metric (and binary positive label when applicable). Rank candidates by training-partition CV only. Finalization freezes one CV-selected candidate, refits on the full training partition, and evaluates once on the locked holdout with a durable audit trail (`finalizations` + `finalization_audit`).
 
 ## Verification
 
@@ -86,7 +86,7 @@ git diff --check
 See [validation evidence](VALIDATION.md) for executed results and known limitations. Generated manifests and dataset artifacts remain private runtime files, excluded from Git.
 
 
-## Day 5 preprocessing boundary
+## Fold-local preprocessing boundary
 
 `FoldPreprocessor.fit_transform(fit_view)` fits a fresh `ColumnTransformer` on an isolated fitting `TrainingView`; `transform(validation_view)` reuses that fit without learning statistics or categories. Construct fitting/validation views from persisted fold identities with matching configurations. The wrapper records fitting row IDs and retains no parent dataset or targets. A refit invalidates fitted state before starting. Trusted callers own partition provenance; the wrapper does not verify it. `make_preprocessor(schema)` is the unfitted factory; model code must consume the guarded wrapper output.
 
@@ -94,17 +94,17 @@ Numeric columns use median imputation, retaining all-missing columns with zero, 
 
 Training-only category counts include a missing category only when present. Enforce at most 100 categories per column and 2,048 total encoded features. The 512 MiB budget reserves `(fit_rows + transform_rows) * encoded_width * (8 + 8 + 4) * 3` bytes: float64 working/copy buffers, a float32 cast buffer, and a three-times safety factor. Fit admission uses `transform_rows = fit_rows`. Each later transform checks its row count against fitted width before encoder allocation. Realized width is checked after fit and matrix shape/budget after transform, before explicit sparse-to-dense conversion. Outputs are finite float64 by default; requesting float32 also checks its finite range before casting.
 
-The estimate assumes serial processing with one retained fit matrix; callers must release prior validation outputs before producing another. It is not an OS memory quota and does not cover model-specific allocations or arbitrary matrices retained by a caller. Process RSS enforcement and resource-pressure recovery remain future worker work. No candidate training, MLP integration, holdout scoring or performance benchmark is claimed by these unit checks.
+The estimate assumes serial processing with one retained fit matrix; callers must release prior validation outputs before producing another. It is not an OS memory quota and does not cover model-specific allocations or arbitrary matrices retained by a caller; separate child process RSS (`4 GiB` soft cap) and timeout watchdogs are enforced by `WorkerSupervisor`.
 
-## Day 6 metrics and Dummy CV
+## Evaluation metrics & Dummy baseline CV
 
 Construct `TrainingContext(training_from_manifest(configured, manifest), manifest)` at the trusted data boundary, then call `evaluate_candidate(context, RunConfig())`. The context has training records and split metadata only, never holdout contents or a holdout path. The evaluator verifies the manifest checksum, configuration digest, exact ordered training IDs and split seed. It maps original global IDs to training-only positions and reuses every persisted outer fold without resplitting. Source-content provenance remains the responsibility of `training_from_manifest`; constructing a view manually is not proof of provenance.
 
-Each fold fits a fresh guarded `FoldPreprocessor` and `DummyClassifier(strategy="prior")` or `DummyRegressor(strategy="mean")` on the complete outer fitting partition. Validation transforms reuse those fitted statistics. Classification explicitly selects the probability column corresponding to encoded label 1 and predicts 1 at probability **>=0.5**, including ties. No threshold tuning is performed. CV is serial with BLAS bounded by the run's compute-thread setting and OpenMP bounded to one. Fit timing includes preprocessing and estimator fitting; score timing includes validation transformation, prediction and metrics. Total wall time is separate. No API endpoint invokes this routine yet; future execution belongs in the separate worker.
+Each fold fits a fresh guarded `FoldPreprocessor` and `DummyClassifier(strategy="prior")` or `DummyRegressor(strategy="mean")` on the complete outer fitting partition. Validation transforms reuse those fitted statistics. Binary classification explicitly selects the probability column corresponding to encoded label 1 and predicts 1 at probability **>=0.5**, including ties (multiclass uses argmax over `K` class probabilities). No threshold tuning is performed. Fit timing includes preprocessing and estimator fitting; score timing includes validation transformation, prediction and metrics. Total wall time is separate, and production runs execute inside the separate spawned worker.
 
 `score_predictions` returns finite scalars or null values with reasons. Precision, recall and F1 use their own denominators; no positive predictions with actual positives gives F1=0, recall=0 and null precision. Confusion matrix rows are actual labels, columns predicted labels, both ordered `(0, 1)`. ROC-AUC and average precision require both labels and probability scores; AP is non-interpolated average precision, not trapezoidal PR area. Score vectors must align, be finite, lie in [0,1] and agree with fixed-threshold predictions. Regression reports MAE, RMSE and R2; R2 is null for constant targets or fewer than two samples. Invalid inputs or unrepresentable arithmetic fail rather than returning NaN/inf.
 
-Freeze `RunConfig.primary_metric` before evaluation: `f1` (default) or `average_precision` for binary classification, `rmse` (default) or `mae` for regression. Larger classification scores are better; smaller RMSE/MAE are better. Every expected fold must finish and have a finite primary score to be eligible. Undefined secondary precision never invalidates a finite F1 baseline. Each summary uses the arithmetic mean and population standard deviation (`ddof=0`) over every required fold; if a metric is undefined in any fold, its summary is null, with valid-fold count and reason. Failed/missing/repeated folds never yield partial ranking means. Safe fold errors omit raw exception text; detailed durable diagnostics are future worker/tracking work.
+Freeze `RunConfig.primary_metric` before evaluation: `f1` (default) or `average_precision` for binary classification, `macro_f1` (default) or `log_loss` for multiclass classification, or `rmse` (default) / `mae` for regression. Larger F1/AP scores are better; smaller log loss/RMSE/MAE are better. Every expected fold must finish and have a finite primary score to be eligible. Undefined secondary precision never invalidates a finite F1 baseline. Each summary uses the arithmetic mean and population standard deviation (`ddof=0`) over every required fold; if a metric is undefined in any fold, its summary is null, with valid-fold count and reason. Failed/missing/repeated folds never yield partial ranking means. Safe fold errors omit raw exception text.
 
 Verification:
 
@@ -115,15 +115,13 @@ uv run --locked pytest tests/integration/test_baseline_cv.py -q
 
 These small offline fixtures verify mechanics and exact rerun metrics, not benchmark performance, named-demo baseline wins, hard runtime/RSS enforcement, tracking, a durable leaderboard or final holdout evaluation.
 
-## Day 10 classical suite
+## Classical model suite & worker boundary
 
-The closed registry contains Dummy, LogisticRegression or Ridge, RandomForest, and HistGradientBoosting for the appropriate task. LogisticRegression uses `max_iter=1000`; Ridge uses `alpha=1` and the dense `svd` solver; forests use 100 trees, maximum depth 16, minimum leaf size 2 and `n_jobs=1`. HGB uses 100 iterations with `early_stopping=False`. Randomized estimators receive the fixed model seed. Every model uses a fresh guarded dense preprocessor fitted on the outer training fold; binary probabilities explicitly select encoded positive label 1.
+The closed registry contains Dummy, LogisticRegression or Ridge, RandomForest, and HistGradientBoosting for the appropriate task. LogisticRegression uses `max_iter=1000`; Ridge uses `alpha=1` and the dense `svd` solver; forests use 100 trees, maximum depth 16, minimum leaf size 2, and in-process `n_jobs=compute_threads` with BLAS and OpenMP both pinned to `1` (preserving tree-order scoring for reproducibility). HGB uses 100 iterations with `early_stopping=False` and OpenMP `T=compute_threads` (BLAS `1`). Randomized estimators receive the fixed model seed. Every model uses a fresh guarded dense preprocessor fitted on the outer training fold; binary probabilities explicitly select encoded positive label 1.
 
-The spawned worker accepts only an internally prepared `PreparedExperiment` and `RunConfig`, checks their experiment, configuration, split and run metadata against the queued immutable record, and passes only the training view and split metadata to the child. This is a trusted internal boundary, not an upload endpoint or an independent verification of manually constructed training contents. The context must originate from `prepare_experiment` / `training_from_manifest`; persisted raw dataset loading remains future work. A supervisor instance is supplied one prepared experiment and fails closed if it claims a different one. The suite runs serially, checks cancellation between folds and candidates, records separate fold fit and score times, and returns failed folds with safe codes and ineligible candidates. The supervisor discards cancelled or stale results.
+The spawned worker accepts only an internally prepared `PreparedExperiment` (or persisted storage job) and `RunConfig`, checks their experiment, configuration, split and run metadata against the queued immutable record, and passes only the training view and split metadata to the child. The suite runs outer folds serially, checks cancellation between folds and candidates, records separate fold fit and score times, enforces per-fold deadlines and child RSS soft caps, and atomically publishes completed candidate bundles to SQLite and local MLflow. The supervisor discards cancelled or stale results.
 
-Results currently exist only in the supervisor's memory; a completed job means execution completed, not that candidates are durably published. Persistent candidate bundles, MLflow tracking, leaderboard comparisons, per-fold deadline enforcement and end-to-end dataset storage remain future work. No holdout evaluation or named-dataset performance claim follows from these synthetic fixtures.
-
-## Day 20 reproducibility and seed interpretation
+## Reproducibility & seed interpretation
 
 ### Reproducibility and metric tolerance bounds (D20a)
 
