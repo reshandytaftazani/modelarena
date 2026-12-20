@@ -17,6 +17,7 @@ os.environ.setdefault("MLFLOW_DISABLE_AGENT_HINT", "1")
 from mlflow.entities import Metric, Param
 from mlflow.tracking import MlflowClient
 
+from ml.contracts import TUNABLE_CLASSICAL_FAMILIES
 from ml.tracking.manifest import file_digest
 
 
@@ -343,6 +344,14 @@ def track_attempt(home: Path, job, candidates: list[dict]) -> tuple[dict, Mlflow
                 Param("lr", str(1e-3)),
                 Param("hidden_dims", "64,32"),
             ])
+        run_cfg = candidate.get("run_config") or {}
+        tuning_cfg = run_cfg.get("tuning")
+        if tuning_cfg is not None and family in TUNABLE_CLASSICAL_FAMILIES:
+            c_params.extend([
+                Param("tuning_strategy", "nested_randomized_search_cv"),
+                Param("tuning_max_configs", str(tuning_cfg["max_configs"])),
+                Param("tuning_inner_folds", str(tuning_cfg["inner_folds"])),
+            ])
         c_metrics: list[Metric] = []
         for summary in candidate["summary"]:
             for key in ("mean", "std"):
@@ -366,6 +375,25 @@ def track_attempt(home: Path, job, candidates: list[dict]) -> tuple[dict, Mlflow
                 f_metrics.append(Metric("inner_fit_row_count", float(fold["inner_fit_row_count"]), ts, 0))
             if fold.get("stop_reason") is not None:
                 f_params.append(Param("stop_reason", str(fold["stop_reason"])))
+            fold_tuning = fold.get("tuning")
+            if fold_tuning is not None:
+                best_params = dict(fold_tuning["best_params"])
+                f_params.extend([
+                    Param("tuning_strategy", str(fold_tuning["strategy"])),
+                    Param("tuning_configs_evaluated", str(fold_tuning["configs_evaluated"])),
+                    Param("tuning_inner_folds", str(fold_tuning["inner_folds"])),
+                    Param("tuning_search_seed", str(fold_tuning["search_seed"])),
+                    Param("tuning_inner_split_seed", str(fold_tuning["inner_split_seed"])),
+                    Param("tuning_best_params", json.dumps(best_params, sort_keys=True, separators=(",", ":"))),
+                ])
+                for p_key, p_val in sorted(best_params.items()):
+                    f_params.append(Param(f"best_param.{p_key}", str(p_val)))
+                best_inner_score = fold_tuning.get("best_inner_score")
+                if best_inner_score is not None and math.isfinite(best_inner_score):
+                    f_metrics.append(Metric("inner_cv_best_score", float(best_inner_score), ts, 0))
+                best_inner_std = fold_tuning.get("best_inner_std")
+                if best_inner_std is not None and math.isfinite(best_inner_std):
+                    f_metrics.append(Metric("inner_cv_best_std", float(best_inner_std), ts, 0))
             if fold.get("loss_curve"):
                 for point in fold["loss_curve"]:
                     epoch = int(point["epoch"] if isinstance(point, dict) else point.epoch)

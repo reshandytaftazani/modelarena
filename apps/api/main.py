@@ -14,7 +14,7 @@ from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.middleware.trustedhost import TrustedHostMiddleware
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_serializer
 from python_multipart.exceptions import MultipartParseError
 from starlette.concurrency import run_in_threadpool
 from starlette.exceptions import HTTPException as StarletteHTTPException
@@ -28,8 +28,10 @@ from apps.api.services.finalization import get_finalization_status, reserve, ret
 from apps.api.services.reports import _build_report
 from apps.api.workers.presence import worker_status
 from apps.api.security import RequestContextMiddleware, error_response
-from ml.contracts import (DatasetConfig, DatasetProfile, FeatureColumn, FeatureSchema, FeatureType,
-                          FoldResult, MetricSummary, OofDiagnostics, ResourceLimits, RunConfig, TaskType)
+from ml.contracts import (DEFAULT_TUNING_INNER_FOLDS, MAX_TUNING_CONFIGS, MAX_TUNING_INNER_FOLDS,
+                          MIN_TUNING_INNER_FOLDS, DatasetConfig, DatasetProfile, FeatureColumn,
+                          FeatureSchema, FeatureType, FoldResult, MetricSummary, OofDiagnostics,
+                          ResourceLimits, RunConfig, TaskType, TuningConfig)
 from ml.data.validation import CsvValidationError
 
 
@@ -90,6 +92,15 @@ class CandidateResponse(BaseModel):
     diagnostics: OofDiagnostics | None
     eligible: bool
     config_sha256: str | None = None
+
+    @model_serializer(mode="wrap")
+    def serialize_candidate(self, handler):
+        # Dataclass validation restores missing defaults. Preserve all legacy nulls.
+        data = handler(self)
+        for item in (data["run_config"], *data["folds"]):
+            if item is not None and item.get("tuning") is None:
+                item.pop("tuning", None)
+        return data
 
 
 class DeletionResponse(BaseModel):
@@ -177,11 +188,24 @@ class ConfigurationInput(BaseModel):
     split_seed: int = Field(default=42, strict=True, ge=0, lt=2**32)
 
 
+class TuningInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    enabled: bool = Field(default=True, strict=True)
+    max_configs: int = Field(default=MAX_TUNING_CONFIGS, strict=True, ge=1, le=MAX_TUNING_CONFIGS)
+    inner_folds: int = Field(
+        default=DEFAULT_TUNING_INNER_FOLDS,
+        strict=True,
+        ge=MIN_TUNING_INNER_FOLDS,
+        le=MAX_TUNING_INNER_FOLDS,
+    )
+
+
 class ExperimentInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
     configuration_id: str = Field(max_length=36)
     primary_metric: str | None = Field(default=None, max_length=32)
     model_seed: int = Field(default=42, strict=True, ge=0, lt=2**32)
+    tuning: TuningInput | None = None
 
 
 class QueueInput(BaseModel):
@@ -372,8 +396,13 @@ def create_app(repository: JobRepository, *, session_token: str,
     async def register_experiment(request: Request):
         body = await _body(request, ExperimentInput)
         try:
+            tuning_cfg = (
+                TuningConfig(max_configs=body.tuning.max_configs, inner_folds=body.tuning.inner_folds)
+                if body.tuning is not None and body.tuning.enabled
+                else None
+            )
             result = await run_in_threadpool(create_experiment, repository, _opaque_id(body.configuration_id),
-                                             body.primary_metric, body.model_seed, limits)
+                                             body.primary_metric, body.model_seed, limits, tuning_cfg)
             return {"experiment_id": result}
         except ValueError as exc:
             if isinstance(exc, (ConflictError, CsvValidationError)):

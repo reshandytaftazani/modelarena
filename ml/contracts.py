@@ -1,8 +1,9 @@
 """Immutable, versioned run settings. No ML or web libraries are imported here."""
 
-from dataclasses import dataclass, field, fields
+from dataclasses import asdict, dataclass, field, fields
 from enum import StrEnum
 import math
+from typing import Any
 
 
 class TaskType(StrEnum):
@@ -373,6 +374,144 @@ class ResourceLimits:
                 raise ValueError(f"Invalid policy-v1 limit: {item.name}")
 
 
+MAX_TUNING_CONFIGS = 12
+DEFAULT_TUNING_INNER_FOLDS = 3
+MIN_TUNING_INNER_FOLDS = 2
+MAX_TUNING_INNER_FOLDS = 5
+TUNABLE_CLASSICAL_FAMILIES = (
+    "logistic",
+    "ridge",
+    "random_forest",
+    "hist_gradient_boosting",
+)
+
+HyperparamValue = int | float | str | None
+
+
+def _check_hyperparam_pairs(pairs: object) -> None:
+    if not isinstance(pairs, tuple) or not pairs:
+        raise ValueError("Hyperparameters must be a nonempty tuple of (name, value) pairs")
+    seen: set[str] = set()
+    for entry in pairs:
+        if not isinstance(entry, tuple) or len(entry) != 2:
+            raise ValueError("Each hyperparameter entry must be a (name, value) pair")
+        key, val = entry
+        if not isinstance(key, str) or not key.strip() or key in seen:
+            raise ValueError("Hyperparameter names must be unique nonempty strings")
+        if val is not None and type(val) not in (int, float, str):
+            raise ValueError("Hyperparameter values must be int, float, str, or None")
+        if type(val) is float and not math.isfinite(val):
+            raise ValueError("Hyperparameter float values must be finite")
+        seen.add(key)
+
+
+@dataclass(frozen=True, slots=True)
+class TuningConfig:
+    """Opt-in bounded nested RandomizedSearchCV configuration (<= 12 configs/model)."""
+
+    max_configs: int = MAX_TUNING_CONFIGS
+    inner_folds: int = DEFAULT_TUNING_INNER_FOLDS
+
+    def __post_init__(self) -> None:
+        if type(self.max_configs) is not int or not 1 <= self.max_configs <= MAX_TUNING_CONFIGS:
+            raise ValueError(f"max_configs must be an integer between 1 and {MAX_TUNING_CONFIGS}")
+        if (
+            type(self.inner_folds) is not int
+            or not MIN_TUNING_INNER_FOLDS <= self.inner_folds <= MAX_TUNING_INNER_FOLDS
+        ):
+            raise ValueError(
+                f"inner_folds must be an integer between {MIN_TUNING_INNER_FOLDS} and {MAX_TUNING_INNER_FOLDS}"
+            )
+
+
+@dataclass(frozen=True, slots=True)
+class TuningTrial:
+    """One sampled hyperparameter configuration evaluated on inner CV folds only."""
+
+    rank: int
+    params: tuple[tuple[str, HyperparamValue], ...]
+    mean_inner_score: float | None
+    std_inner_score: float | None
+
+    def __post_init__(self) -> None:
+        if type(self.rank) is not int or self.rank < 1:
+            raise ValueError("Tuning trial rank must be a positive integer")
+        _check_hyperparam_pairs(self.params)
+        if (self.mean_inner_score is None) != (self.std_inner_score is None):
+            raise ValueError("mean_inner_score and std_inner_score must both be finite or both be None")
+        if self.mean_inner_score is not None and (
+            type(self.mean_inner_score) not in (int, float) or not math.isfinite(self.mean_inner_score)
+        ):
+            raise ValueError("mean_inner_score must be finite or None")
+        if self.std_inner_score is not None and (
+            type(self.std_inner_score) not in (int, float)
+            or not math.isfinite(self.std_inner_score)
+            or self.std_inner_score < 0
+        ):
+            raise ValueError("std_inner_score must be a nonnegative finite float or None")
+
+
+@dataclass(frozen=True, slots=True)
+class FoldTuningResult:
+    """Leakage-free inner RandomizedSearchCV record for one outer training fold."""
+
+    strategy: str
+    metric: str
+    direction: str
+    inner_folds: int
+    configs_evaluated: int
+    search_seed: int
+    inner_split_seed: int
+    best_params: tuple[tuple[str, HyperparamValue], ...]
+    best_inner_score: float
+    best_inner_std: float
+    trials: tuple[TuningTrial, ...]
+
+    def __post_init__(self) -> None:
+        if self.strategy != "nested_randomized_search_cv":
+            raise ValueError("Unsupported tuning strategy")
+        if self.metric not in ("f1", "average_precision", "rmse", "mae"):
+            raise ValueError("Unsupported tuning metric")
+        expected_direction = "minimize" if self.metric in ("rmse", "mae") else "maximize"
+        if self.direction != expected_direction:
+            raise ValueError("Tuning direction does not match metric")
+        if (
+            type(self.inner_folds) is not int
+            or not MIN_TUNING_INNER_FOLDS <= self.inner_folds <= MAX_TUNING_INNER_FOLDS
+        ):
+            raise ValueError(
+                f"inner_folds must be an integer between {MIN_TUNING_INNER_FOLDS} and {MAX_TUNING_INNER_FOLDS}"
+            )
+        if type(self.configs_evaluated) is not int or not 1 <= self.configs_evaluated <= MAX_TUNING_CONFIGS:
+            raise ValueError(f"configs_evaluated must be an integer between 1 and {MAX_TUNING_CONFIGS}")
+        _check_seed(self.search_seed, "tuning search seed")
+        _check_seed(self.inner_split_seed, "tuning inner split seed")
+        _check_hyperparam_pairs(self.best_params)
+        if type(self.best_inner_score) not in (int, float) or not math.isfinite(self.best_inner_score):
+            raise ValueError("best_inner_score must be finite")
+        if (
+            type(self.best_inner_std) not in (int, float)
+            or not math.isfinite(self.best_inner_std)
+            or self.best_inner_std < 0
+        ):
+            raise ValueError("best_inner_std must be a nonnegative finite float")
+        if not isinstance(self.trials, tuple) or len(self.trials) != self.configs_evaluated:
+            raise ValueError("trials must contain one validated entry per evaluated configuration")
+        if any(not isinstance(trial, TuningTrial) for trial in self.trials):
+            raise ValueError("Invalid tuning trial record")
+        if tuple(trial.rank for trial in self.trials) != tuple(range(1, self.configs_evaluated + 1)):
+            raise ValueError("Tuning trials must be ordered with consecutive ranks starting at 1")
+        top = self.trials[0]
+        if (
+            top.params != self.best_params
+            or top.mean_inner_score is None
+            or top.std_inner_score is None
+            or top.mean_inner_score != self.best_inner_score
+            or top.std_inner_score != self.best_inner_std
+        ):
+            raise ValueError("Top-ranked tuning trial must match best_params and best inner scores")
+
+
 @dataclass(frozen=True, slots=True)
 class RunConfig:
     """Shared run reproducibility settings; task-specific contracts arrive later."""
@@ -383,6 +522,7 @@ class RunConfig:
     limits: ResourceLimits = field(default_factory=ResourceLimits)
     family: str = "dummy"
     primary_metric: str | None = None
+    tuning: TuningConfig | None = None
 
     def __post_init__(self) -> None:
         if type(self.schema_version) is not int or self.schema_version != 1:
@@ -399,6 +539,16 @@ class RunConfig:
             "f1", "average_precision", "rmse", "mae",
         ):
             raise ValueError("Unsupported primary metric")
+        if self.tuning is not None and not isinstance(self.tuning, TuningConfig):
+            raise ValueError("tuning must be TuningConfig or None")
+
+
+def run_config_dict(run: RunConfig) -> dict[str, Any]:
+    """Serialize RunConfig canonically, omitting tuning when unset for pre-P1.1 hash parity."""
+    data = asdict(run)
+    if run.tuning is None:
+        data.pop("tuning", None)
+    return data
 
 
 @dataclass(frozen=True, slots=True)
@@ -467,6 +617,7 @@ class FoldResult:
     stop_reason: str | None = None
     inner_fit_row_count: int | None = None
     loss_curve: tuple[EpochLoss, ...] | None = None
+    tuning: FoldTuningResult | None = None
 
     def __post_init__(self) -> None:
         if type(self.fold_index) is not int or self.fold_index < 0:
@@ -501,6 +652,8 @@ class FoldResult:
                     or any(not isinstance(item, EpochLoss) or item.epoch != index or item.val_loss is None
                            for index, item in enumerate(self.loss_curve, 1))):
                 raise ValueError("loss_curve must contain one validated point per epoch")
+        if self.tuning is not None and not isinstance(self.tuning, FoldTuningResult):
+            raise ValueError("tuning must be FoldTuningResult or None")
 
 
 @dataclass(frozen=True, slots=True)
@@ -609,11 +762,27 @@ class CandidateResult:
         """Derive eligibility from actual folds, never a cached success flag."""
         if not self.complete:
             return False
+        tuning_cfg = (
+            self.run_config.tuning
+            if self.run_config is not None and self.family in TUNABLE_CLASSICAL_FAMILIES
+            else None
+        )
         for fold in self.folds:
             if self.family == "mlp" and (fold.loss_curve is None or fold.best_epoch is None
                     or fold.epochs_trained is None or fold.inner_fit_row_count is None
                     or fold.stop_reason not in ("max_epochs", "early_stopping_patience")
                     or self.run_config is None or fold.epochs_trained > self.run_config.limits.max_epochs):
+                return False
+            if tuning_cfg is not None:
+                if (
+                    fold.tuning is None
+                    or fold.tuning.metric != self.primary_metric
+                    or fold.tuning.direction != self.direction
+                    or fold.tuning.configs_evaluated > tuning_cfg.max_configs
+                    or fold.tuning.inner_folds > tuning_cfg.inner_folds
+                ):
+                    return False
+            elif fold.tuning is not None:
                 return False
             if fold.metrics is None:
                 return False

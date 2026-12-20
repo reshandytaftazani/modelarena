@@ -9,7 +9,9 @@ from apps.api.services.jobs import PreparedExperiment, prepare_experiment
 from apps.api.services.retention import find_tombstone
 
 _DEFAULT_PREPARE_EXPERIMENT = prepare_experiment
-from ml.contracts import DatasetConfig, FeatureColumn, FeatureSchema, FeatureType, ResourceLimits, RunConfig, TaskType, TrainingContext
+from ml.contracts import (DatasetConfig, FeatureColumn, FeatureSchema, FeatureType,
+                          ResourceLimits, RunConfig, TaskType, TrainingContext, TuningConfig,
+                          run_config_dict)
 from ml.data.splits import parse_manifest, training_from_manifest
 from ml.data.validation import configure_dataset
 
@@ -55,10 +57,11 @@ def configuration(repository: JobRepository, configuration_id: str) -> dict:
 
 
 def create_experiment(repository: JobRepository, configuration_id: str, primary_metric: str | None,
-                      model_seed: int, limits: ResourceLimits) -> str:
+                      model_seed: int, limits: ResourceLimits,
+                      tuning: TuningConfig | None = None) -> str:
     saved = configuration(repository, configuration_id)
     run = RunConfig(split_seed=saved["split_seed"], model_seed=model_seed,
-                    primary_metric=primary_metric, limits=limits)
+                    primary_metric=primary_metric, limits=limits, tuning=tuning)
     config = saved["config"]
     from ml.evaluation.metrics import metric_direction
     from ml.models.classical import make_classical
@@ -70,7 +73,7 @@ def create_experiment(repository: JobRepository, configuration_id: str, primary_
     primary = run.primary_metric or ("f1" if config.task == TaskType.BINARY_CLASSIFICATION else "rmse")
     direction = metric_direction(config.task, primary)
     make_classical(config.task, run.family, run.model_seed)
-    run_json = _json(asdict(run))
+    run_json = _json(run_config_dict(run))
 
     # Fast path: reuse frozen configuration, split, profile, and partitions already persisted
     # by configure() after verifying source.csv integrity and partition presence.
@@ -156,6 +159,8 @@ def _load_experiment(repository: JobRepository, experiment_id: str, *, training_
         raise NotFoundError("Experiment not found")
     raw_run = json.loads(row["run_json"])
     raw_run["limits"] = ResourceLimits(**raw_run["limits"])
+    if raw_run.get("tuning") is not None:
+        raw_run["tuning"] = TuningConfig(**raw_run["tuning"])
     run = RunConfig(**raw_run)
     config = parse_config(json.loads(row["config_json"]))
     split = parse_manifest(row["manifest_json"].encode("utf-8"))

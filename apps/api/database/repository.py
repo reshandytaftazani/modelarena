@@ -26,7 +26,8 @@ from apps.api.database.schema import (COLLECTOR_ADMISSION_SQL, DELETION_INTENTS_
                                       WORKER_PRESENCE_SQL, WORKER_PROCESSES_SQL)
 from apps.api.workers.monitor import process_creation_time, process_liveness
 from apps.api.workers.control import check_safe_error, check_stage, check_state
-from ml.contracts import DatasetConfig, DatasetProfile, FrozenSelection, ResourceLimits, RunConfig, SplitManifest, TaskType, TrainingContext
+from ml.contracts import (DatasetConfig, DatasetProfile, FrozenSelection, ResourceLimits,
+                          RunConfig, SplitManifest, TaskType, TrainingContext, run_config_dict)
 from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     from ml.data.csv_io import ValidatedDataset
@@ -335,7 +336,7 @@ class JobRepository:
             raise ValueError("Metadata does not match the frozen training split")
         primary = run.primary_metric or ("f1" if config.task == TaskType.BINARY_CLASSIFICATION else "rmse")
         direction = metric_direction(config.task, primary)
-        config_json, run_json, profile_json = _json(asdict(config)), _json(asdict(run)), _json(asdict(profile))
+        config_json, run_json, profile_json = _json(asdict(config)), _json(run_config_dict(run)), _json(asdict(profile))
         partition_hash = _digest(_json([split.split_seed, split.train_row_ids, split.holdout_row_ids]))
         payload_hash = _digest(_json([split.manifest_sha256, config_json, run_json, primary]))
         now = _now()
@@ -404,7 +405,7 @@ class JobRepository:
                 "JOIN configurations c ON c.configuration_id=e.configuration_id "
                 "JOIN splits s ON s.split_id=c.split_id WHERE e.experiment_id=?", (experiment_id,),
             ).fetchone()
-        if (row is None or row[0] != _json(asdict(run))
+        if (row is None or row[0] != _json(run_config_dict(run))
                 or row[1] != _json(asdict(context.training.config))
                 or row[2] != manifest_json(context.split)):
             raise ConflictError("Classical input does not match frozen experiment")

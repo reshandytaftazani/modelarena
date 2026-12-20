@@ -4,7 +4,7 @@ import os
 from pathlib import Path
 from uuid import uuid4
 
-from ml.contracts import TaskType
+from ml.contracts import TUNABLE_CLASSICAL_FAMILIES, TaskType
 from ml.models.classical import make_classical
 from ml.tracking import mlflow_store
 from ml.tracking.manifest import canonical_bytes, digest_bytes, make_manifest
@@ -30,12 +30,23 @@ def _clean_payload(payload: dict) -> dict:
     new_candidates = []
     for c in payload["candidates"]:
         cand = dict(c)
+        # Preserve the comparison policy separately from fixed candidates' public config.
+        if isinstance(cand.get("run_config"), dict) and (
+            cand["run_config"].get("tuning") is None or cand["family"] not in TUNABLE_CLASSICAL_FAMILIES
+        ):
+            rc = dict(cand["run_config"])
+            tuning = rc.pop("tuning", None)
+            if tuning is not None:
+                cand["experiment_tuning"] = tuning
+            cand["run_config"] = rc
         if "folds" in cand:
             cleaned_folds = []
             for f in cand["folds"]:
                 fold = dict(f)
                 if "loss_curve" in fold and fold["loss_curve"] is not None:
                     fold["loss_curve"] = _clean_curve(fold["loss_curve"])
+                if fold.get("tuning") is None:
+                    fold.pop("tuning", None)
                 cleaned_folds.append(fold)
             cand["folds"] = cleaned_folds
         new_candidates.append(cand)
@@ -91,6 +102,7 @@ def stage_attempt(home: Path, job, context, run, dataset: dict, payload: dict, t
                 k: fold[k] for k in (
                     "fold_index", "status", "metrics", "fit_seconds", "score_seconds", "error",
                     "best_epoch", "epochs_trained", "stop_reason", "inner_fit_row_count", "loss_curve",
+                    "tuning",
                 ) if k in fold
             } for fold in candidate["folds"]],
         })

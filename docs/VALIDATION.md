@@ -248,3 +248,24 @@
   6. `uv run --locked --no-sync pytest tests/integration/test_baseline_cv.py tests/integration/test_cv_protocol.py tests/integration/test_api.py tests/integration/test_leaderboard.py tests/integration/test_reproducibility.py -q` → **`79 passed, 0 failed, 0 skipped`** (`66.48s`).
   7. `npm --prefix apps/web run build` → **passed** (`tsc && vite build`, `✓ built in 6.04s`, initial JS `84.58 kB` / `22.95 kB` gzip, lazy `CandidateInspection` `27.26 kB`).
 - **Not run in this session:** Full backend `pytest` suite, Playwright E2E (`npm --prefix apps/web run test:e2e`), and named demos (`scripts/demo.py`).
+
+
+---
+
+## 2026-12-20 — Stage 2 (`v0.2.0`) Task `P1.1`: Nested `RandomizedSearchCV` (`<= 12` Configs / Model)
+
+- **Scope (`main` base `29eaa39`)** — Opt-in `RandomizedSearchCV` for logistic regression, Ridge, random forest and histogram gradient boosting. Each family samples at most 12 configurations once per model seed. Outer folds and full-training refit reproduce that sample with independent inner split seeds. Each search fits fresh preprocessing on inner training rows only.
+- **Evidence and compatibility** — Closed grids respect Section 10 limits. Manifests and local MLflow record fold winners and inner scores. The owner approved optional `tuning` fields for tuned candidate responses on 2026-12-20. Untuned candidates, including Dummy and MLP in a tuned experiment, omit these fields and retain legacy nulls. Tests recompute `config_sha256` from HTTP `run_config` and exercise pre-P1.1 SQLite loading, deduplication and reservation.
+- **Review regression tests** — Initial targeted run recorded `5 failed, 3 passed, 12 deselected` in `42.79s` (16 unique configurations, extra null fields, legacy HTTP hash mismatch and two non-callable controls). The final suite checks all four control forms before and during refit and through completion, separate deadlines after search and real outer fit, leakage isolation, reproducibility, fast-path parity, and spawned worker CV through one-time finalization and offline ZIP verification.
+- **2026-12-20 reproduction review** — Targeted tests went from `2 failed, 18 deselected` (31.69s) to `2 passed, 18 deselected` (32.73s). Published Dummy and MLP records preserve the experiment tuning policy separately from their public configuration. Reloading all five candidates reproduced the ranking, scores, baseline deltas and ties. A different tuning budget was rejected. All 15 tuning split seeds observed in the classification fixture matched the reloaded folds, manifest and MLflow. Earlier development bundles missing the required `inner_split_seed` were not migrated. Pre-P1.1 untuned runs remain covered.
+- **Sequential verification on Windows CPU, Python 3.12.15** — `330 passed, 0 failed, 0 skipped` across the five pytest runs below.
+  1. `uv run --locked --no-sync ruff check .` → **passed** (`All checks passed!`).
+  2. `uv run --locked --no-sync mypy` → **passed** (`Success: no issues found in 9 source files`).
+  3. `git diff --check` → **passed** (exit `0`).
+  4. `uv run --locked --no-sync pytest tests/integration/test_nested_tuning.py -q` → **`20 passed, 0 failed, 0 skipped`** (`151.97s`).
+  5. `uv run --locked --no-sync pytest tests/unit/test_classical_models.py tests/unit/test_settings.py tests/unit/test_preprocessing.py tests/unit/test_mlp.py tests/unit/test_csv_io.py -q` → **`132 passed, 0 failed, 0 skipped`** (`8.84s`).
+  6. `uv run --locked --no-sync pytest tests/integration/test_classical_suite.py -q` → **`7 passed, 0 failed, 0 skipped`** (`48.02s`).
+  7. `uv run --locked --no-sync pytest tests/integration/test_api.py tests/integration/test_baseline_cv.py tests/integration/test_cv_protocol.py tests/integration/test_leaderboard.py tests/integration/test_tracking.py tests/integration/test_refit.py tests/integration/test_reproducibility.py tests/integration/test_importance_leakage.py -q` → **`112 passed, 0 failed, 0 skipped`** (`190.20s`).
+  8. `uv run --locked --no-sync pytest tests/integration/test_finalization.py -q` → **`59 passed, 0 failed, 0 skipped`** (`118.54s`).
+- **Warnings** — Starlette TestClient/httpx and MLflow/SQLAlchemy deprecations. Git reported CRLF to LF normalization for `apps/api/database/repository.py`.
+- **Not run in this session:** Full backend `pytest` suite, frontend build (`npm --prefix apps/web run build`), Playwright E2E (`npm --prefix apps/web run test:e2e`), and named demos (`scripts/demo.py`).

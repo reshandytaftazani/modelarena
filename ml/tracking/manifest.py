@@ -9,6 +9,8 @@ from pathlib import Path
 import subprocess
 import sys
 
+from ml.contracts import run_config_dict
+
 
 def canonical_bytes(value: object) -> bytes:
     return (json.dumps(value, sort_keys=True, separators=(",", ":"), allow_nan=False) + "\n").encode("utf-8")
@@ -59,6 +61,11 @@ def make_manifest(job, context, run, dataset: dict, candidates: list, telemetry:
               "inner_validation_row_ids_sha256": digest_bytes(canonical_bytes(f.inner.validation_row_ids)),
               "inner_seed": f.inner.seed}
              for f in split.folds]
+    fit_scope = (
+        "classical: outer fit (nested tuning: inner fit); MLP: inner fit only"
+        if getattr(run, "tuning", None) is not None
+        else "classical: outer fit; MLP: inner fit only"
+    )
     return {"schema_version": 1, "scope": "training_cv_only", "job_id": job.job_id,
             "attempt_id": job.attempt_id, "experiment_id": job.experiment_id,
             "dataset": dataset, "dataset_config": asdict(context.training.config),
@@ -67,8 +74,8 @@ def make_manifest(job, context, run, dataset: dict, candidates: list, telemetry:
                       "algorithm": split.algorithm, "fold_reason": split.fold_reason, "folds": folds},
             "preprocessing": {"numeric": "median imputation with empty features retained, standard scaling",
                               "categorical": "constant imputation, one-hot encoding with unknown categories ignored",
-                              "fit_scope": "classical: outer fit; MLP: inner fit only", "dense_output_guarded": True},
-            "run_config": asdict(run),
+                              "fit_scope": fit_scope, "dense_output_guarded": True},
+            "run_config": run_config_dict(run),
             "candidates": candidates, "resource_telemetry": telemetry,
             "artifact_sha256": artifact_sha256, "mlflow_run_ids": run_ids,
             **execution_provenance()}
