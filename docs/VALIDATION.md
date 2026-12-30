@@ -2,6 +2,10 @@
 
 *(Complete historical logs from 2026-10-22 through 2026-11-19 are preserved in Git history, local branch `archive/g3-admission`, and local gitignored `docs/archive/`.)*
 
+## 2026-12-30 - DOCS-1 repository review
+
+GitHub main and local HEAD matched at `483aa68`. None of the 172 tracked files matched the ignore rules. A local Markdown path check found one missing architecture reference before cleanup and zero missing paths across 43 references afterward. The check excludes anchors and external URLs. No application tests ran for this documentation change.
+
 ## Accepted Milestones Summary
 
 | Milestone / Task | Status | Key Evidence |

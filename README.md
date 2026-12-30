@@ -175,18 +175,9 @@ Full raw evidence and command logs live in [docs/VALIDATION.md](docs/VALIDATION.
 
 ## Documentation
 
-ModelArena's documentation is organized around the [Diátaxis](https://diataxis.fr/) framework — start at the **[Documentation Hub](docs/README.md)** or jump directly to what you need:
+Follow [Getting Started](docs/GETTING_STARTED.md) to run your first experiment, or use the [CLI and API reference](docs/CLI_AND_API_REFERENCE.md) to automate a run.
 
-| Quadrant | Document | What you'll find |
-|---|---|---|
-| **Start Here** | [docs/README.md](docs/README.md) | Complete documentation map and reading paths by role |
-| **Tutorial** | [docs/GETTING_STARTED.md](docs/GETTING_STARTED.md) | Step-by-step walkthrough: setup, dashboard workflow, offline demos, portable model import |
-| **Reference** | [docs/CLI_AND_API_REFERENCE.md](docs/CLI_AND_API_REFERENCE.md) | `modelarena` CLI subcommands, environment variables, `/api/v1` endpoints & error codes |
-| **Reference** | [docs/MODEL_CARDS.md](docs/MODEL_CARDS.md) | All 5 model families, hyperparameters, nested tuning, MLP refit policy & limitations |
-| **Explanation** | [docs/ARCHITECTURE_OVERVIEW.md](docs/ARCHITECTURE_OVERVIEW.md) | Process isolation, leakage firewalls, SQLite v9 schema & artifact boundaries |
-| **Explanation** | [docs/EXPERIMENT_PROTOCOL.md](docs/EXPERIMENT_PROTOCOL.md) | Scientific rules for splitting, fold-local preprocessing, metrics, determinism & seeds |
-| **Evidence** | [docs/VALIDATION.md](docs/VALIDATION.md) | Raw benchmark numbers, release audits & sequential test evidence |
-| **Project** | [CHANGELOG.md](CHANGELOG.md) · [CONTRIBUTING.md](CONTRIBUTING.md) · [SECURITY.md](SECURITY.md) | Version history, contributor invariants & security policy |
+The [documentation index](docs/README.md) covers model settings, evaluation methods, architecture, release evidence, and contribution guidelines.
 
 ## Resource Policy & Non-Goals
 

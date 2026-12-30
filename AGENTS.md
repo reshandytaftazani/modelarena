@@ -4,7 +4,7 @@
 
 1. `docs/PROJECT_SPEC.md` — product requirements and P0 Definition of Done.
 2. `docs/IMPLEMENTATION_PLAN.md` — `CURRENT STATUS` at the top, Decision Log, and the remaining ordered tasks. Dated owner decisions override older text.
-3. `docs/ARCHITECTURE.md` — module boundaries, leakage rules, and worker/finalization contracts.
+3. Use the local `ARCHITECTURE.md` in `docs/` when available. For fresh clones, see the [Architecture Overview](docs/ARCHITECTURE_OVERVIEW.md) for module boundaries, leakage rules, and worker/finalization contracts.
 4. This file (`AGENTS.md`).
 
 If sources conflict or are unclear, stop, name the conflict, and ask the owner. Never discard a P0 requirement silently.
